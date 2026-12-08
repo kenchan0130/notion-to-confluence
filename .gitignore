@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tgz
+coverage/
+
+# Local data: exports, migration state, settings and credentials
+out/
+.n2c/
+n2c.config.json
+n2c.state.json
+*.state.json
+user-map.csv
+.env*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editors, OS and local tool state
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+.claude/.cc-writes/

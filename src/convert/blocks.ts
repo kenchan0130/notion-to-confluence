@@ -1,0 +1,327 @@
+import type { ExportedBlock, RichText } from "../notion/model.js";
+import { plainText } from "../notion/model.js";
+import {
+  type AdfDoc,
+  type AdfNode,
+  databaseEmbed,
+  doc,
+  inlineContent,
+  macro,
+  nodeText,
+  paragraph,
+  text,
+} from "./adf.js";
+import type { ConvertContext } from "./context.js";
+import { mapLanguage } from "./languages.js";
+import { convertRichText } from "./richtext.js";
+import { type BlockContainer, disallowedChildren } from "./schema.js";
+
+type Payload = { rich_text?: RichText[]; color?: string; [k: string]: unknown };
+
+/** Where the converted nodes will be placed; drives schema-safe degrading. */
+type Container = "doc" | BlockContainer;
+
+export function convertPage(blocks: ExportedBlock[], ctx: ConvertContext, prefix: AdfNode[] = []): AdfDoc {
+  const content = [...prefix, ...convertBlocks(blocks, ctx, "doc")];
+  return doc(content.length ? content : [paragraph()]);
+}
+
+export function convertBlocks(blocks: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
+  const out: AdfNode[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    const b = blocks[i]!;
+    // Group consecutive list items of the same kind into one list node.
+    if (b.type === "bulleted_list_item" || b.type === "numbered_list_item" || b.type === "to_do") {
+      const group: ExportedBlock[] = [];
+      while (i < blocks.length && blocks[i]!.type === b.type) group.push(blocks[i++]!);
+      out.push(...convertList(b.type, group, ctx, container));
+      continue;
+    }
+    out.push(...convertBlock(b, ctx, container));
+    i++;
+  }
+  return fitInto(out, container, ctx);
+}
+
+function payload(b: ExportedBlock): Payload {
+  return (b[b.type] ?? {}) as Payload;
+}
+
+function inline(b: ExportedBlock, ctx: ConvertContext): AdfNode[] {
+  return convertRichText(payload(b).rich_text, ctx);
+}
+
+function children(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
+  return b._children?.length ? convertBlocks(b._children, ctx, container) : [];
+}
+
+function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
+  const p = payload(b);
+  switch (b.type) {
+    case "paragraph": {
+      const para = paragraph(inline(b, ctx));
+      // Notion allows children under a paragraph (indentation). Flatten them after it.
+      return [para, ...children(b, ctx, container)];
+    }
+    case "heading_1":
+    case "heading_2":
+    case "heading_3":
+    case "heading_4": {
+      const level = Number(b.type.slice(-1));
+      const heading: AdfNode = { type: "heading", attrs: { level }, content: inline(b, ctx) };
+      if (p.is_toggleable && b._children?.length) {
+        // Toggle heading -> expand titled with the heading text.
+        return [expandNode(plainText(p.rich_text), b, ctx, container)];
+      }
+      return [heading];
+    }
+    case "quote":
+      return [{ type: "blockquote", content: [paragraph(inline(b, ctx)), ...children(b, ctx, "blockquote")] }];
+    case "callout":
+      return [calloutNode(b, ctx)];
+    case "toggle":
+      return [expandNode(plainText(p.rich_text), b, ctx, container)];
+    case "divider":
+      return [{ type: "rule" }];
+    case "code":
+      return [codeNode(b, ctx, container)];
+    case "equation":
+      ctx.warn({ blockId: b.id, kind: "other", message: "equation block migrated as a LaTeX code block" });
+      return [{ type: "codeBlock", attrs: { language: "latex" }, content: [text(String(p.expression ?? ""))] }];
+    case "table":
+      return [tableNode(b, ctx)];
+    case "column_list":
+      return columnsNode(b, ctx, container);
+    case "synced_block":
+      return children(b, ctx, container);
+    case "table_of_contents":
+      return [macro("toc", {}, "Table of Contents")];
+    case "breadcrumb":
+      return [];
+    case "bookmark":
+    case "embed":
+    case "link_preview":
+      return [{ type: "blockCard", attrs: { url: String(p.url ?? "") } }];
+    case "image":
+    case "file":
+    case "pdf":
+    case "video":
+    case "audio":
+      return [mediaNode(b, ctx)];
+    case "child_database": {
+      // Inline database → embed at this position (the database itself is a
+      // child of this page). Full-page child database → link, as Notion shows it.
+      const title = String(p.title ?? "");
+      const db = ctx.resolveDatabase(b.id);
+      if (db) return db.isInline ? [databaseEmbed(db.url)] : [paragraph([{ type: "inlineCard", attrs: { url: db.url } }])];
+      ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `database not migrated: ${title || b.id}` });
+      return [paragraph([text(`🗂 ${title || b.id}`)])];
+    }
+    case "child_page":
+    case "link_to_page": {
+      const lp = p as { type?: string; page_id?: string; database_id?: string };
+      if (b.type === "link_to_page" && lp.database_id) {
+        // Linked database view → embed the already migrated database.
+        const db = ctx.resolveDatabase(lp.database_id);
+        if (db) return [databaseEmbed(db.url)];
+      }
+      const targetId = b.type === "link_to_page" ? String(lp.page_id ?? lp.database_id) : b.id;
+      const title = b.type === "link_to_page" ? undefined : String(p.title ?? "");
+      const hit = ctx.resolvePage(targetId);
+      if (hit) return [paragraph([{ type: "inlineCard", attrs: { url: hit.url } }])];
+      ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `link target not migrated: ${title ?? targetId}` });
+      return [paragraph([text(`📄 ${title || targetId}`)])];
+    }
+    default:
+      ctx.warn({ blockId: b.id, kind: "unsupported-block", message: `unsupported block: ${b.type}` });
+      return [
+        {
+          type: "panel",
+          attrs: { panelType: "warning" },
+          content: [paragraph([text(`[Notion block not migrated: ${b.type}]`)])],
+        },
+      ];
+  }
+}
+
+function convertList(type: string, items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
+  if (type === "to_do") {
+    const after: AdfNode[] = [];
+    const list = taskList(items, ctx, after);
+    return [list, ...after];
+  }
+  const listItems = items.map((it): AdfNode => {
+    const first = paragraph(inline(it, ctx));
+    return { type: "listItem", content: [first, ...children(it, ctx, "listItem")] };
+  });
+  void container;
+  return [{ type: type === "bulleted_list_item" ? "bulletList" : "orderedList", content: listItems }];
+}
+
+let localIdCounter = 0;
+const localId = () => `n2c-${++localIdCounter}`;
+
+/** taskItem holds inline content only; nested to_dos become nested taskLists. */
+function taskList(items: ExportedBlock[], ctx: ConvertContext, after: AdfNode[]): AdfNode {
+  const content: AdfNode[] = [];
+  for (const it of items) {
+    const p = payload(it);
+    content.push({
+      type: "taskItem",
+      attrs: { localId: localId(), state: p.checked ? "DONE" : "TODO" },
+      content: inline(it, ctx),
+    });
+    const kids = it._children ?? [];
+    const todos = kids.filter((k) => k.type === "to_do");
+    const others = kids.filter((k) => k.type !== "to_do");
+    if (todos.length) content.push(taskList(todos, ctx, after));
+    if (others.length) {
+      ctx.warn({ blockId: it.id, kind: "degraded-nesting", message: "moved blocks nested under a to-do item after the list" });
+      after.push(...convertBlocks(others, ctx, "doc"));
+    }
+  }
+  return { type: "taskList", attrs: { localId: localId() }, content };
+}
+
+function codeNode(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode {
+  const p = payload(b);
+  // codeBlock accepts plain text only: drop all annotations / links / mentions.
+  const code = plainText(p.rich_text);
+  const caption = plainText(p.caption as RichText[] | undefined);
+  const language = p.language as string | undefined;
+  if (ctx.codeBlockStyle === "macro" && (container === "doc" || container === "layoutColumn" || container === "expand")) {
+    // Legacy `code` macro: plain-text-body macro. EXPERIMENTAL: verify rendering on a live site.
+    const node = macro("code", { language: mapLanguage(language, "macro"), ...(caption ? { title: caption } : {}) }, "Code Block");
+    (node.attrs!.parameters as Record<string, unknown>).macroParams = {
+      ...((node.attrs!.parameters as { macroParams: object }).macroParams),
+      __bodyContent: { value: code },
+    };
+    node.attrs!.text = code;
+    return node;
+  }
+  const node: AdfNode = { type: "codeBlock", attrs: { language: mapLanguage(language, "adf") } };
+  if (code) node.content = [text(code)];
+  return node;
+}
+
+function calloutNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
+  const p = payload(b);
+  const color = String(p.color ?? "default").replace(/_background$/, "");
+  const panelType =
+    color === "red" ? "error" : color === "yellow" || color === "orange" ? "warning" : color === "green" ? "success" : color === "blue" ? "info" : "note";
+  const icon = p.icon as { type?: string; emoji?: string } | undefined;
+  const attrs: Record<string, unknown> = { panelType };
+  if (icon?.type === "emoji" && icon.emoji) {
+    attrs.panelType = "custom";
+    attrs.panelIconText = icon.emoji;
+    attrs.panelColor = { error: "#ffebe6", warning: "#fffae6", success: "#e3fcef", info: "#deebff", note: "#f4f5f7" }[panelType];
+  }
+  return { type: "panel", attrs, content: [paragraph(inline(b, ctx)), ...children(b, ctx, "panel")] };
+}
+
+function expandNode(title: string, b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode {
+  const nested = container !== "doc" && container !== "layoutColumn";
+  const type = nested ? "nestedExpand" : "expand";
+  const body = children(b, ctx, type);
+  return { type, attrs: { title }, content: body.length ? body : [paragraph()] };
+}
+
+function tableNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
+  const p = payload(b);
+  const rows = (b._children ?? []).filter((r) => r.type === "table_row");
+  return {
+    type: "table",
+    attrs: { isNumberColumnEnabled: false, layout: "default" },
+    content: rows.map((r, ri) => ({
+      type: "tableRow",
+      content: (((r.table_row as { cells?: RichText[][] })?.cells) ?? []).map((cell, ci) => {
+        const header = (ri === 0 && p.has_column_header) || (ci === 0 && p.has_row_header);
+        return { type: header ? "tableHeader" : "tableCell", attrs: {}, content: [paragraph(convertRichText(cell, ctx))] };
+      }),
+    })),
+  };
+}
+
+function columnsNode(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
+  const cols = (b._children ?? []).filter((c) => c.type === "column");
+  if (container !== "doc" || cols.length < 2 || cols.length > 3) {
+    if (cols.length > 3) ctx.warn({ blockId: b.id, kind: "degraded-nesting", message: `${cols.length}-column layout stacked vertically` });
+    return cols.flatMap((c) => children(c, ctx, container));
+  }
+  const width = cols.length === 2 ? 50 : 33.33;
+  return [
+    {
+      type: "layoutSection",
+      content: cols.map((c) => {
+        const body = children(c, ctx, "layoutColumn");
+        return { type: "layoutColumn", attrs: { width }, content: body.length ? body : [paragraph()] };
+      }),
+    },
+  ];
+}
+
+function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
+  const p = payload(b) as Payload & { type?: string; external?: { url: string }; name?: string };
+  if (p.type === "external" && p.external?.url) {
+    return b.type === "video"
+      ? { type: "embedCard", attrs: { url: p.external.url, layout: "center" } }
+      : { type: "blockCard", attrs: { url: p.external.url } };
+  }
+  const m = ctx.resolveMedia(b);
+  if (!m) {
+    ctx.warn({ blockId: b.id, kind: "unresolved-file", message: `could not resolve attachment (${b.type})` });
+    return paragraph([text(`[file: ${p.name ?? b.id}]`)]);
+  }
+  const caption = convertRichText(p.caption as RichText[] | undefined, ctx);
+  if (b.type === "image") {
+    const content: AdfNode[] = [{ type: "media", attrs: { type: "file", id: m.fileId, collection: m.collection } }];
+    if (caption.length) content.push({ type: "caption", content: caption });
+    return { type: "mediaSingle", attrs: { layout: "center" }, content };
+  }
+  return {
+    type: "mediaGroup",
+    content: [{ type: "media", attrs: { type: "file", id: m.fileId, collection: m.collection } }],
+  };
+}
+
+/**
+ * Ensure every node is allowed in `container`, as decided by the ADF
+ * validator. Nodes that are not are degraded: a code macro becomes a plain
+ * code block, headings become bold paragraphs, everything else keeps its
+ * inline content in a paragraph. Each degrade emits a warning.
+ */
+function fitInto(nodes: AdfNode[], container: Container, ctx: ConvertContext, recheck = true): AdfNode[] {
+  if (container === "doc") return nodes;
+  const bad = disallowedChildren(nodes, container);
+  if (!bad.size) return nodes;
+  const out: AdfNode[] = [];
+  for (const [i, n] of nodes.entries()) {
+    if (!bad.has(i)) {
+      out.push(n);
+      continue;
+    }
+    if (n.type === "extension" && n.attrs?.extensionKey === "code" && recheck) {
+      out.push({ type: "codeBlock", attrs: { language: "text" }, content: [text(String(n.attrs.text ?? ""))] });
+      continue;
+    }
+    ctx.warn({ kind: "degraded-nesting", message: `${n.type} is not allowed inside ${container}; converted to text` });
+    if (n.type === "heading") {
+      out.push(
+        paragraph(
+          (n.content ?? []).map((c) =>
+            c.type !== "text" || c.marks?.some((m) => m.type === "code" || m.type === "strong")
+              ? c
+              : { ...c, marks: [...(c.marks ?? []), { type: "strong" }] },
+          ),
+        ),
+      );
+      continue;
+    }
+    const inl = inlineContent(n);
+    if (inl.length) out.push(paragraph(inl));
+    else if (nodeText(n)) out.push(paragraph([text(nodeText(n))]));
+  }
+  // A code macro swapped for a code block may still not fit; check once more.
+  return recheck ? fitInto(out, container, ctx, false) : out;
+}

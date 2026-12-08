@@ -1,0 +1,128 @@
+import type { RichText } from "../notion/model.js";
+import { type AdfMark, type AdfNode, link, text } from "./adf.js";
+import type { ConvertContext } from "./context.js";
+import { extractNotionId } from "@notionhq/client";
+import { normalizeNotionId } from "../notion/ids.js";
+
+/** Notion color name -> ADF textColor (Confluence palette). */
+const TEXT_COLORS: Record<string, string> = {
+  gray: "#97a0af",
+  brown: "#7a5d1a",
+  orange: "#ff7452",
+  yellow: "#ff991f",
+  green: "#36b37e",
+  blue: "#4c9aff",
+  purple: "#6554c0",
+  pink: "#e774bb",
+  red: "#ff5630",
+};
+const BG_COLORS: Record<string, string> = {
+  gray: "#f4f5f7",
+  brown: "#fff7d6",
+  orange: "#ffebe6",
+  yellow: "#fffae6",
+  green: "#e3fcef",
+  blue: "#deebff",
+  purple: "#eae6ff",
+  pink: "#ffecf8",
+  red: "#ffebe6",
+};
+
+/** Extract a Notion page id from a notion.so / notion.site URL or a "/<id>" path. */
+export function notionIdFromUrl(href: string): string | undefined {
+  // Only links into Notion itself (or workspace-relative paths) refer to Notion pages.
+  const isNotionLink = href.startsWith("/") || /^https?:\/\/([^/]+\.)?notion\.(so|site)\//i.test(href);
+  return isNotionLink ? (extractNotionId(href) ?? undefined) : undefined;
+}
+
+function marksFor(rt: RichText, ctx: ConvertContext): AdfMark[] {
+  const a = rt.annotations;
+  const marks: AdfMark[] = [];
+  const href = rt.text?.link?.url ?? (rt.type === "text" ? rt.href : null);
+  if (a.code) {
+    // ADF: `code` may only be combined with `link`.
+    marks.push({ type: "code" });
+  } else {
+    if (a.bold) marks.push({ type: "strong" });
+    if (a.italic) marks.push({ type: "em" });
+    if (a.strikethrough) marks.push({ type: "strike" });
+    if (a.underline) marks.push({ type: "underline" });
+    if (a.color && a.color !== "default") {
+      if (a.color.endsWith("_background")) {
+        const c = BG_COLORS[a.color.replace(/_background$/, "")];
+        if (c) marks.push({ type: "backgroundColor", attrs: { color: c } });
+      } else {
+        const c = TEXT_COLORS[a.color];
+        if (c) marks.push({ type: "textColor", attrs: { color: c } });
+      }
+    }
+  }
+  if (href) marks.push(link(resolveHref(href, ctx)));
+  return marks;
+}
+
+function resolveHref(href: string, ctx: ConvertContext): string {
+  const id = notionIdFromUrl(href);
+  if (!id) return href;
+  const hit = ctx.resolvePage(id);
+  if (hit) return hit.url;
+  ctx.warn({ kind: "unresolved-link", message: `could not resolve Notion link: ${href}` });
+  return href;
+}
+
+/** Convert Notion rich text to ADF inline nodes. */
+export function convertRichText(rts: RichText[] | undefined, ctx: ConvertContext): AdfNode[] {
+  const out: AdfNode[] = [];
+  for (const rt of rts ?? []) {
+    if (rt.type === "mention" && rt.mention) {
+      out.push(...convertMention(rt, ctx));
+      continue;
+    }
+    if (rt.type === "equation" && rt.equation) {
+      out.push(text(rt.equation.expression, [{ type: "code" }]));
+      continue;
+    }
+    // Split on newlines -> hardBreak (ADF text must not contain \n inside paragraphs).
+    const parts = rt.plain_text.split("\n");
+    parts.forEach((p, i) => {
+      if (i > 0) out.push({ type: "hardBreak" });
+      if (p) out.push(text(p, marksFor(rt, ctx)));
+    });
+  }
+  return out;
+}
+
+function convertMention(rt: RichText, ctx: ConvertContext): AdfNode[] {
+  const m = rt.mention!;
+  switch (m.type) {
+    case "user": {
+      const u = m.user!;
+      const r = ctx.resolveUser(u.id, u.name ?? rt.plain_text.replace(/^@/, ""));
+      if (r.accountId) return [{ type: "mention", attrs: { id: r.accountId, text: `@${r.name}` } }];
+      ctx.warn({ kind: "unmapped-user", message: `no Confluence user mapped for: ${r.name} (${u.id})` });
+      return [text(`@${r.name}`)];
+    }
+    case "page":
+    case "database": {
+      const id = normalizeNotionId((m.page ?? m.database)!.id);
+      const hit = ctx.resolvePage(id);
+      if (hit) return [{ type: "inlineCard", attrs: { url: hit.url } }];
+      ctx.warn({ kind: "unresolved-link", message: `mention of a page outside the migration: ${rt.plain_text} (${id})` });
+      return [text(rt.plain_text, rt.href ? [link(rt.href)] : undefined)];
+    }
+    case "date": {
+      const start = m.date!.start;
+      const ts = Date.parse(start);
+      // ADF date node is day-precision; keep datetime/ranges as text.
+      if (!Number.isNaN(ts) && /^\d{4}-\d{2}-\d{2}$/.test(start) && !m.date!.end) {
+        return [{ type: "date", attrs: { timestamp: String(ts) } }];
+      }
+      return [text(rt.plain_text)];
+    }
+    case "link_preview":
+    case "link_mention":
+      return [{ type: "inlineCard", attrs: { url: m.link_preview?.url ?? rt.href ?? rt.plain_text } }];
+    default:
+      return [text(rt.plain_text, rt.href ? [link(rt.href)] : undefined)];
+  }
+}

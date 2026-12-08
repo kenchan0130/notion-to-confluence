@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import { ExportStore } from "../src/export-store.js";
+import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
+import { planTitles } from "../src/titles.js";
+
+const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
+const page = (n: number, title: string, parent: ExportedPage["parent"]): ExportedPage => ({
+  kind: "page",
+  id: id(n),
+  url: `https://www.example.com/${n}`,
+  title,
+  parent,
+  createdTime: "2026-01-01T00:00:00.000Z",
+  createdBy: "u",
+  lastEditedTime: "2026-01-01T00:00:00.000Z",
+  lastEditedBy: "u",
+  properties: {},
+  blocks: [],
+  comments: [],
+});
+const db = (n: number, title: string, parentPage: number): ExportedDatabase => ({
+  kind: "database",
+  id: id(n),
+  url: `https://www.example.com/${n}`,
+  title,
+  parent: { type: "page_id", id: id(parentPage) },
+  isInline: true,
+  createdTime: "2026-01-01T00:00:00.000Z",
+  lastEditedTime: "2026-01-01T00:00:00.000Z",
+  dataSources: [{ id: id(n + 100), name: title, properties: {} } as never],
+});
+
+describe("planTitles", () => {
+  it("keeps unique titles and disambiguates repeats by parent, then by id", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "Team", { type: "workspace" }));
+    s.addPage(page(2, "Notes", { type: "page_id", id: id(1) }));
+    s.addDatabase(db(10, "New database", 1));
+    s.addDatabase(db(11, "New database", 1));
+    s.addDatabase(db(12, "New database", 2));
+    s.addPage(page(20, "", { type: "data_source_id", id: id(110) }));
+    s.addPage(page(21, "", { type: "data_source_id", id: id(110) }));
+    const t = planTitles(s);
+    expect(t.get(id(1))).toBe("Team");
+    expect(t.get(id(2))).toBe("Notes");
+    const dbs = [10, 11, 12].map((n) => t.get(id(n)));
+    expect(new Set(dbs).size).toBe(3);
+    expect(dbs).toContain("New database");
+    expect(dbs).toContain("New database (Notes)");
+    const rows = [20, 21].map((n) => t.get(id(n))!);
+    expect(rows[0]).toBe("Untitled");
+    expect(rows[1]).toMatch(/^Untitled \(/);
+  });
+
+  it("never renames into a title another object already has", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "A", { type: "workspace" }));
+    s.addPage(page(2, "B", { type: "page_id", id: id(1) }));
+    s.addPage(page(3, "B", { type: "page_id", id: id(1) }));
+    s.addPage(page(4, "B (A)", { type: "workspace" }));
+    const t = planTitles(s);
+    const all = [...t.values()].map((x) => x.toLowerCase());
+    expect(new Set(all).size).toBe(all.length);
+    expect(t.get(id(4))).toBe("B (A)");
+  });
+});
+
+describe("fitTitle", () => {
+  it("keeps titles within 255 characters, suffix included", async () => {
+    const { fitTitle } = await import("../src/titles.js");
+    const long = "あ".repeat(300);
+    expect([...fitTitle(long)].length).toBe(255);
+    const t = fitTitle(long, " (89abcdef)");
+    expect([...t].length).toBe(255);
+    expect(t.endsWith(" (89abcdef)")).toBe(true);
+    expect(fitTitle("short", " (x)")).toBe("short (x)");
+  });
+});

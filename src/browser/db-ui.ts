@@ -1,0 +1,411 @@
+import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
+import type { FieldPlan } from "../db/schema.js";
+import { CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
+
+/**
+ * Drives the Confluence Databases UI for the parts that have no API:
+ * creating fields, CSV import, and paste. No coordinate clicks: everything
+ * goes through locators defined in selectors.ts.
+ *
+ * TODO(verify): this module has not been run against a live site yet. The
+ * flows mirror what was done by hand on 2026-12-07; locators may need fixes.
+ */
+export class DatabaseUi {
+  private constructor(
+    readonly page: Page,
+    readonly frame: FrameLocator,
+    private readonly frameHandle: Frame,
+  ) {}
+
+  static async open(page: Page, databaseUrl: string, timeoutMs = 60_000): Promise<DatabaseUi> {
+    // Leaving the page drops edits that are not sent yet: let the previous grid finish first.
+    await DatabaseUi.settle(page);
+    syncTracker(page);
+    await page.goto(databaseUrl, { timeout: timeoutMs });
+    const el = await page.waitForSelector(DB_IFRAME, { state: "attached", timeout: timeoutMs });
+    const handle = await el.contentFrame();
+    if (!handle) throw new Error("database iframe did not load");
+    const ui = new DatabaseUi(page, page.frameLocator(DB_IFRAME), handle);
+    await ui.frame.locator(GRID.grid).first().waitFor({ timeout: timeoutMs });
+    return ui;
+  }
+
+  /**
+   * Wait until the grid has sent its edits. Edits go over the collab WebSocket (no REST call),
+   * and closing or navigating the page before they are sent loses them: the grid shows the
+   * value, but a reload does not (seen 2026-12-08 with pasted page links and users). Settled
+   * means no frame sent for `quietMs` and a frame received since the last one sent (the
+   * server's answer). Gives up after `timeoutMs`; the verify phase reports what is missing.
+   */
+  static async settle(page: Page, quietMs = 1500, timeoutMs = 30_000) {
+    const t = trackers.get(page);
+    if (!t || page.isClosed()) return;
+    const end = Date.now() + timeoutMs;
+    // Edits can be debounced before they are sent, so always wait one quiet period.
+    await page.waitForTimeout(quietMs);
+    while (Date.now() < end) {
+      const now = Date.now();
+      if (now - t.lastSent >= quietMs && t.lastReceived >= t.lastSent) return;
+      await page.waitForTimeout(250);
+    }
+  }
+
+  settle() {
+    return DatabaseUi.settle(this.page);
+  }
+
+  // ---------- fields ----------
+
+  headers(): Locator {
+    return this.frame.locator(GRID.columnHeader);
+  }
+
+  async headerNames(): Promise<string[]> {
+    return (await this.headers().allInnerTexts()).map((t) => t.trim()).filter(Boolean);
+  }
+
+  private header(name: string): Locator {
+    return this.headers().filter({ hasText: new RegExp(`^\\s*${escapeRe(name)}\\s*$`) }).first();
+  }
+
+  async deleteField(name: string) {
+    await this.header(name).click({ button: "right" });
+    await this.frame.getByRole("menuitem", { name: L.deleteField }).click();
+    // Field deletion asks for confirmation in a modal (verified 2026-12-07).
+    await this.frame.getByRole("button", { name: L.confirmDelete }).click();
+    await this.header(name).waitFor({ state: "detached" });
+  }
+
+  async renameField(oldName: string, newName: string) {
+    await this.header(oldName).click({ button: "right" });
+    await this.frame.getByRole("menuitem", { name: L.editField }).click();
+    await this.fillFieldName(newName);
+    await this.closeFieldEditor();
+  }
+
+  private async fillFieldName(name: string) {
+    const input = this.frame.getByRole("textbox", { name: L.fieldNameInput });
+    await input.fill(name);
+  }
+
+  private async closeFieldEditor() {
+    // Toggles save at once, but the name is only committed by Enter in the name input,
+    // which also closes the editor. Escape discards the typed name (verified 2026-12-07).
+    const nameInput = this.frame.getByRole("textbox", { name: L.fieldNameInput });
+    await nameInput.press("Enter");
+    await nameInput.waitFor({ state: "hidden", timeout: 5000 });
+  }
+
+  /**
+   * Toggles are checkboxes with stable ids; some field types lack some of them. The field
+   * editor can sit partly outside the viewport (wide grids), where a pointer click fails, so
+   * the click is dispatched to the element; React handles it like a real one (verified 2026-12-07).
+   */
+  private async setToggle(selector: string, on: boolean) {
+    const t = this.frame.locator(selector);
+    if (!(await t.count())) return;
+    if ((await t.isChecked()) === on) return;
+    await t.dispatchEvent("click");
+    await expectChecked(t, on);
+  }
+
+  /** Add one field via the "+" header menu. */
+  async addField(f: FieldPlan, opts: { relationTargetTitle?: string } = {}) {
+    await this.frame.getByRole("button", { name: L.addFieldButton }).last().click();
+    const item = (type: string) => this.frame.locator(ADD_FIELD_ITEM(type)).click();
+    const menuType: Record<FieldPlan["kind"], string[]> = {
+      text: ["text"],
+      number: ["number"],
+      checkbox: ["checkbox"],
+      hyperlink: ["hyperlink"],
+      select: ["select"],
+      date: ["date"],
+      user: ["user"],
+      pageLink: ["confluence", "page"],
+      entryLink: ["confluence", "databaseEntry"],
+    };
+    for (const t of menuType[f.kind]) await item(t);
+    await this.fillFieldName(f.name);
+    if (f.kind === "user") {
+      // Never notify people during a migration.
+      await this.setToggle(FIELD_EDITOR.sendNotifications, false);
+      await this.setToggle(FIELD_EDITOR.allowMultiple, true);
+    }
+    if (f.kind === "select") await this.setToggle(FIELD_EDITOR.allowMultiple, !!f.multiple);
+    if (f.kind === "pageLink") {
+      const existing = this.frame.getByRole("radio", { name: L.linkModeExisting });
+      await existing.dispatchEvent("click"); // may be outside the viewport, see setToggle
+      await waitForAttr(existing, "aria-checked", "true");
+      await this.setToggle(FIELD_EDITOR.allowMultiple, true);
+    }
+    if (f.kind === "entryLink") {
+      if (!opts.relationTargetTitle) throw new Error(`entryLink "${f.name}" needs the target database title`);
+      await this.pickEntryLinkSource(f.name, opts.relationTargetTitle);
+      await this.setToggle(FIELD_EDITOR.allowMultiple, true);
+    }
+    await this.closeFieldEditor();
+  }
+
+  /**
+   * Make sure an entry link field shows entries of the database titled `title`. Fields made
+   * by an interrupted run can lack it, and then a paste into them does nothing (seen
+   * 2026-12-08). Returns true when the source had to be set.
+   */
+  async ensureEntryLinkSource(fieldName: string, title: string): Promise<boolean> {
+    await this.header(fieldName).click({ button: "right" });
+    await this.frame.getByRole("menuitem", { name: L.editField }).click();
+    const current = this.frame.locator(FIELD_EDITOR.entryLinkSourceValue);
+    await this.frame.getByRole("textbox", { name: L.fieldNameInput }).waitFor();
+    // The chosen source renders a moment after the editor; an unset one never does.
+    await current.first().waitFor({ timeout: 3000 }).catch(() => undefined);
+    const shown = (await current.count()) ? (await current.first().innerText()).trim() : "";
+    const ok = shown === title;
+    if (!ok) {
+      await this.pickEntryLinkSource(fieldName, title);
+      await this.setToggle(FIELD_EDITOR.allowMultiple, true);
+    }
+    await this.closeFieldEditor();
+    return !ok;
+  }
+
+  private async pickEntryLinkSource(fieldName: string, title: string) {
+    // The editor may sit outside the viewport (see setToggle): type without a pointer click and
+    // pick the option with a dispatched click.
+    const search = this.frame.locator(FIELD_EDITOR.entryLinkSourcePicker);
+    await search.focus();
+    await search.fill(title);
+    // Search may lag behind newly created databases; the "recent" list shows them.
+    // Prefer an option named exactly like the title. The name may also carry the space name
+    // after the title, so fall back to "starts with", but only when that is unambiguous
+    // ("Tasks" must not pick "Tasks Archive"). Never guess.
+    const esc = escapeRe(title);
+    const exact = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}\\s*$`) });
+    const prefixed = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}(\\s|$)`) });
+    if (!(await prefixed.first().isVisible({ timeout: 5000 }).catch(() => false))) await search.fill("");
+    await prefixed.first().waitFor({ timeout: 10_000 });
+    const pick = (await exact.count()) === 1 ? exact : prefixed;
+    const n = await pick.count();
+    if (n !== 1) throw new Error(`entry link "${fieldName}": ${n} databases match "${title}" in the picker; cannot choose safely`);
+    await pick.first().dispatchEvent("click");
+    await this.frame.locator(FIELD_EDITOR.entryLinkSourceValue).filter({ hasText: title }).first().waitFor({ timeout: 5000 });
+  }
+
+  /**
+   * A new database comes with three default fields (text, tag, user) and 5 empty rows.
+   * We rename the first (text) field to our title column and delete the rest, so CSV columns
+   * line up with fields from index 0. The empty rows stay: CSV import only offers "add to
+   * existing fields" while the database has entries (see CSV_IMPORT); they are removed after.
+   */
+  async resetDefaults(firstFieldName: string) {
+    const names = await this.headerNames();
+    const [first, ...rest] = names;
+    for (const n of rest) await this.deleteField(n);
+    if (first && first !== firstFieldName) await this.renameField(first, firstFieldName);
+  }
+
+  /**
+   * Add an entry whose first cell holds `text`, and return its entry id. The text is pasted
+   * (see pasteAt), which does not depend on keyboard focus.
+   */
+  async addEntryWithText(text: string): Promise<string> {
+    const ids = async () => (await this.visibleEntries()).map((e) => e.entryId);
+    const before = new Set(await ids());
+    await this.frame.locator(GRID.addEntry).first().click();
+    let id: string | undefined;
+    const end = Date.now() + 10_000;
+    while (!(id = (await ids()).find((x) => !before.has(x)))) {
+      if (Date.now() > end) throw new Error("the added entry did not show in the grid");
+      await this.page.waitForTimeout(200);
+    }
+    const cell = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}="${cssEscape(id)}"] ${GRID.cell}`).first();
+    await this.pasteAt(cell, `<table><tr><td>${escapeHtml(text)}</td></tr></table>`);
+    await cell.filter({ hasText: text }).waitFor({ timeout: 10_000 });
+    return id;
+  }
+
+  /** Delete every entry: select all with the header checkbox, then the bulk "Delete". */
+  async deleteAllEntries() {
+    const rows = this.frame.locator(GRID.row);
+    if (!(await rows.count())) return;
+    await this.frame.locator(GRID.selectAllRowsLabel).click();
+    await this.frame.getByRole("button", { name: L.deleteSelected }).click();
+    await rows.first().waitFor({ state: "detached" });
+  }
+
+  /** Delete entries one by one through the row context menu (no confirmation). */
+  async deleteEntries(entryIds: string[]) {
+    for (const id of entryIds) {
+      const row = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}="${cssEscape(id)}"]`);
+      if (!(await row.count())) throw new Error(`entry ${id} is not rendered in the grid; cannot delete it`);
+      await row.locator(GRID.cell).first().click({ button: "right" });
+      await this.frame.getByRole("menuitem", { name: L.deleteEntry }).click();
+      await row.waitFor({ state: "detached" });
+    }
+  }
+
+  // ---------- CSV import ----------
+
+  /**
+   * Import with "add data to existing fields"; the CSV header line is excluded.
+   * The database MUST have an entry that holds a value: otherwise Confluence replaces all fields
+   * with the CSV columns (see CSV_IMPORT). The caller ensures this through the API.
+   */
+  async importCsvAppend(csv: string, fileName = "n2c.csv") {
+    // "More actions" of the page header (outside the iframe); the sidebar has same-named buttons.
+    await this.page.getByRole("main").getByRole("button", { name: L.moreActions }).first().click();
+    await this.page.getByRole("menuitem", { name: L.templatesAndImport }).click();
+    await this.frame.getByRole("tab", { name: L.importTab }).click();
+    await this.frame.getByRole("button", { name: L.csvRow }).click();
+    const dialog = this.frame.getByRole("dialog");
+    // Choose the file through the dialog's "Browse" button and the browser's file chooser, as a
+    // user would; setting the hidden input directly is not picked up (seen on a live run).
+    const chooser = this.page.waitForEvent("filechooser", { timeout: 15_000 });
+    await dialog.getByRole("button", { name: L.browseFile }).click();
+    await (await chooser).setFiles({ name: fileName, mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
+    const append = dialog.getByRole("button", { name: L.appendToExisting });
+    if (!(await append.isVisible({ timeout: 15_000 }).catch(() => false)))
+      throw new Error('Confluence did not offer "add data to existing fields"; it may have imported the CSV in place of the fields. Check the database before running again');
+    await append.click();
+    await dialog.getByRole("button", { name: L.continue }).click();
+    // Preview: fields are mapped by name. The first body row is the CSV header line; uncheck it.
+    const headerLine = this.frame.locator(CSV_IMPORT.previewRowCheckbox).first();
+    await headerLine.waitFor({ state: "attached" });
+    if (await headerLine.isChecked()) await headerLine.dispatchEvent("click");
+    await expectChecked(headerLine, false);
+    await dialog.getByRole("button", { name: L.continue }).click();
+    // No reliable toast; the dialog closes when the import was accepted. The caller polls the API.
+    await dialog.waitFor({ state: "hidden", timeout: 60_000 });
+    await this.frame.getByRole("button", { name: /^(閉じる|Close)$/ }).first().click({ timeout: 3000 }).catch(() => undefined); // close the side panel
+  }
+
+  // ---------- paste ----------
+
+  /** Column index (0-based among headers) of a field. */
+  async columnIndex(name: string): Promise<number> {
+    const names = await this.headerNames();
+    const i = names.findIndex((n) => n === name);
+    if (i < 0) throw new Error(`column not found: ${name}`);
+    return i;
+  }
+
+  /**
+   * Rendered body rows in grid order: their entry id and row index. Rows are read in one pass
+   * and addressed by entry id afterwards, so a re-render cannot shift them.
+   */
+  async visibleEntries(): Promise<Array<{ entryId: string; index: number }>> {
+    const rows = await this.frame
+      .locator(GRID.row)
+      .evaluateAll((els, attr) => els.map((e) => ({ entryId: e.getAttribute(attr) ?? "", index: Number(e.getAttribute("data-row-index")) })), GRID.entryIdAttr);
+    return rows.filter((r) => r.entryId && Number.isFinite(r.index)).sort((a, b) => a.index - b.index);
+  }
+
+  /** The cell of a field in the row of an entry. */
+  cell(entryId: string, fieldId: string): Locator {
+    return this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}="${cssEscape(entryId)}"] ${GRID.cell}[data-field-id="${cssEscape(fieldId)}"]`);
+  }
+
+  /**
+   * Select a cell with a single click. Text cells take focus; user and link cells stay
+   * selected without focus (the paste still lands there). A click on a cell that is already
+   * selected (e.g. the first cell of a new row) opens its editor instead; Escape closes it and
+   * the cell stays selected, so a paste still lands there (verified 2026-12-08). Clicking
+   * again would only reopen the editor. The click lands near the left edge: the title cell
+   * shows an "expand entry" button on the right.
+   */
+  async selectCell(cell: Locator) {
+    await cell.click({ position: { x: 8, y: 8 } });
+    if (!(await isEditing(cell))) return;
+    await this.page.keyboard.press("Escape");
+    if (await isEditing(cell)) throw new Error("could not leave the cell editor to select the cell");
+  }
+
+  /** True when some rendered row shows a value in any cell. */
+  async hasNonBlankRow(): Promise<boolean> {
+    return this.frame
+      .locator(GRID.row)
+      .evaluateAll((rows, cellSel) => rows.some((r) => [...r.querySelectorAll(cellSel)].some((c) => (c.textContent ?? "").trim() !== "")), GRID.cell);
+  }
+
+  /**
+   * Paste an HTML table with its top-left cell at `cell`. No system clipboard: a paste event
+   * carrying the HTML is dispatched to the selected cell, which the grid handles like a real
+   * paste (verified 2026-12-07). So it needs no window focus and databases can run in parallel.
+   */
+  async pasteAt(cell: Locator, html: string) {
+    await this.selectCell(cell);
+    await cell.evaluate((td, h) => {
+      const doc = td.ownerDocument;
+      const win = doc.defaultView!;
+      const dt = new win.DataTransfer();
+      dt.setData("text/html", h);
+      dt.setData("text/plain", "");
+      (doc.activeElement ?? td).dispatchEvent(new win.ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, html);
+  }
+
+  async scrollGrid(by = 800) {
+    // The table itself does not scroll; its nearest scrollable ancestor does.
+    await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+      let p: HTMLElement | null = el as HTMLElement;
+      while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+      (p ?? document.scrollingElement ?? document.body).scrollBy(0, d);
+    }, by);
+    await this.page.waitForTimeout(300);
+  }
+}
+
+/** True when keyboard focus is in an editor (in the frame of `cell`). */
+function isEditing(cell: Locator): Promise<boolean> {
+  return cell.evaluate((td) => {
+    const a = td.ownerDocument.activeElement as HTMLElement | null;
+    return !!a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  });
+}
+
+interface SyncTracker {
+  lastSent: number;
+  lastReceived: number;
+}
+
+const trackers = new WeakMap<Page, SyncTracker>();
+
+/** Record WebSocket traffic of the page (the database iframe's sockets included). */
+function syncTracker(page: Page): SyncTracker {
+  let t = trackers.get(page);
+  if (t) return t;
+  const tracker: SyncTracker = { lastSent: 0, lastReceived: 0 };
+  page.on("websocket", (ws) => {
+    ws.on("framesent", () => (tracker.lastSent = Date.now()));
+    ws.on("framereceived", () => (tracker.lastReceived = Date.now()));
+  });
+  trackers.set(page, tracker);
+  return tracker;
+}
+
+async function expectChecked(l: Locator, on: boolean, timeoutMs = 5000) {
+  const end = Date.now() + timeoutMs;
+  while ((await l.isChecked()) !== on) {
+    if (Date.now() > end) throw new Error(`checkbox did not become ${on ? "checked" : "unchecked"}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+async function waitForAttr(l: Locator, name: string, value: string, timeoutMs = 5000) {
+  const end = Date.now() + timeoutMs;
+  while ((await l.getAttribute(name)) !== value) {
+    if (Date.now() > end) throw new Error(`${name} did not become ${value}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+function escapeHtml(s: string) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function cssEscape(s: string) {
+  return s.replace(/["\\]/g, "\\$&");
+}
+
+function escapeRe(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

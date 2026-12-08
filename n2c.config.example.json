@@ -1,0 +1,45 @@
+{
+  "notion": {
+    "rootIds": ["<Notion root page or database id>"],
+    "apiVersion": "2025-09-03",
+    "requestsPerSecond": 3,
+    "concurrency": 6
+  },
+  "confluence": {
+    "baseUrl": "https://<site>.atlassian.net",
+    "spaceId": "<numeric space id>",
+    "rootParentId": "<parent page id (optional; defaults to the space homepage)>",
+    "requestsPerSecond": 10,
+    "concurrency": 8
+  },
+  "convert": {
+    "codeBlockStyle": "adf",
+    "sourceInfoPanel": true
+  },
+  "authorMode": "service-account",
+  "userMapPath": "user-map.csv",
+  "emailAliases": { "alice@example.com": ["alice.smith@example.org"] },
+  "emailDomainAliases": { "example.com": ["example.org"] },
+  "restrictions": [
+    {
+      "notionIds": ["<restrict this page and everything under it>"],
+      "read": { "users": ["<accountId>"], "groups": ["<groupId>"] },
+      "update": { "users": ["<accountId>"], "groups": [] }
+    }
+  ],
+  "browser": {
+    "backend": "auto",
+    "headless": true,
+    "chromeChannel": "chrome",
+    "lightpanda": { "binaryPath": "/usr/local/bin/lightpanda" },
+    "concurrency": 4,
+    "csvChunkRows": 200,
+    "pasteChunkRows": 50
+  },
+  "sharing": {
+    "notionOrigin": "https://app.notion.com",
+    "principalMap": { "workspace": "<Confluence group id>", "<Notion group or teamspace name>": "<Confluence group id>" }
+  },
+  "outDir": "out",
+  "statePath": "n2c.state.json"
+}

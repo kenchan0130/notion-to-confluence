@@ -1,0 +1,192 @@
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import type { Prompter } from "./util/prompt.js";
+
+/** Restriction rule: applied to pages whose Notion id or ancestor id matches. */
+const RestrictionRule = z.object({
+  /** Notion page/database ids (dashed or undashed). The rule applies to them and their descendants. */
+  notionIds: z.array(z.string()).min(1),
+  /**
+   * Only the Notion creator of each listed page/database (and the migration account, until
+   * `n2c release-restrictions`) may view and edit it and everything under it. For private pages.
+   */
+  ownerOnly: z.boolean().default(false),
+  read: z
+    .object({ users: z.array(z.string()).default([]), groups: z.array(z.string()).default([]) /* group ids */ })
+    .optional(),
+  update: z
+    .object({ users: z.array(z.string()).default([]), groups: z.array(z.string()).default([]) /* group ids */ })
+    .optional(),
+}).refine((r) => r.ownerOnly || r.read || r.update, { message: "a restriction rule needs read, update or ownerOnly" });
+export type RestrictionRule = z.infer<typeof RestrictionRule>;
+
+export const ConfigSchema = z.object({
+  notion: z.object({
+    /** Root page or database ids to export. */
+    rootIds: z.array(z.string()).min(1),
+    /** Pinned Notion-Version header. 2025-09-03 introduced data sources. */
+    apiVersion: z.string().default("2025-09-03"),
+    requestsPerSecond: z.number().positive().default(3),
+    /** Pages and databases exported at once (requests stay within requestsPerSecond). */
+    concurrency: z.number().int().positive().default(6),
+    /** For trial runs: export at most this many rows per data source. Relations to rows left out are dropped and reported. */
+    maxRowsPerDatabase: z.number().int().positive().optional(),
+    /** Read comments on blocks too (one request per block); off makes exports faster. */
+    blockComments: z.boolean().default(true),
+  }),
+  confluence: z.object({
+    /** Site URL, e.g. https://example.atlassian.net. Overridden by --base-url or CONFLUENCE_BASE_URL. */
+    baseUrl: z.string().url().optional(),
+    /** Numeric space id (v2 API). */
+    spaceId: z.string(),
+    /** Parent page id under which roots are created. Defaults to the space homepage. */
+    rootParentId: z.string().optional(),
+    /** Upper bound; the pace halves on every 429 and recovers gradually. */
+    requestsPerSecond: z.number().positive().default(10),
+    /** Pages created or written at once (requests are still limited by requestsPerSecond). */
+    concurrency: z.number().int().positive().default(8),
+  }),
+  convert: z
+    .object({
+      /** "adf": native ADF codeBlock. "macro": legacy `code` macro (extension node). */
+      codeBlockStyle: z.enum(["adf", "macro"]).default("adf"),
+      /** Show an info panel with original author/dates at the top of each page. */
+      sourceInfoPanel: z.boolean().default(true),
+      /** Label pages and databases with "from-notion" and "notion-<id>" (found with CQL `label = ...`). */
+      labels: z.boolean().default(true),
+    })
+    .default({ codeBlockStyle: "adf", sourceInfoPanel: true, labels: true }),
+  authorMode: z.enum(["service-account", "impersonate"]).default("service-account"),
+  /** CSV with header: notion_user_id,email,atlassian_account_id */
+  userMapPath: z.string().optional(),
+  /**
+   * Other addresses of the same person, keyed by the Notion email (case ignored). When the
+   * Notion email finds no Atlassian account, these are looked up in order.
+   */
+  emailAliases: z.record(z.string(), z.array(z.string()).min(1)).default({}),
+  /**
+   * Domains people may also have on the Atlassian side, keyed by the Notion email's domain,
+   * e.g. {"example.com": ["example.org"]}: alice@example.com is also tried as alice@example.org.
+   * Tried after emailAliases.
+   */
+  emailDomainAliases: z.record(z.string(), z.array(z.string()).min(1)).default({}),
+  restrictions: z.array(RestrictionRule).default([]),
+  /**
+   * Route parts of the Notion tree to other Confluence spaces (nearest rule wins, like
+   * `restrictions`); everything else goes to confluence.spaceId. Give spaceId or spaceKey
+   * (a personal space key looks like "~accountId"). parentId: page to put the listed roots under.
+   */
+  spaces: z
+    .array(
+      z
+        .object({ notionIds: z.array(z.string()).min(1), spaceId: z.string().optional(), spaceKey: z.string().optional(), parentId: z.string().optional() })
+        .refine((r) => !!r.spaceId !== !!r.spaceKey, { message: "give exactly one of spaceId or spaceKey" }),
+    )
+    .default([]),
+  browser: z
+    .object({
+      /** auto: try Lightpanda when configured, fall back to Chromium. */
+      backend: z.enum(["auto", "chromium", "lightpanda"]).default("auto"),
+      headless: z.boolean().default(true),
+      /** Playwright channel of the locally installed browser (nothing is downloaded). */
+      chromeChannel: z.string().default("chrome"),
+      executablePath: z.string().optional(),
+      lightpanda: z
+        .object({ endpoint: z.string().optional(), binaryPath: z.string().optional(), basePort: z.number().int().optional() })
+        .optional(),
+      /** Databases processed in parallel. */
+      concurrency: z.number().int().positive().default(4),
+      /** Rows per CSV import. */
+      csvChunkRows: z.number().int().positive().default(200),
+      /** Rows per paste. */
+      pasteChunkRows: z.number().int().positive().default(50),
+    })
+    .default({ backend: "auto", headless: true, chromeChannel: "chrome", concurrency: 4, csvChunkRows: 200, pasteChunkRows: 50 }),
+  /** `n2c sharing-report`: compares Notion sharing with the restrictions n2c sets. */
+  sharing: z
+    .object({
+      /** Origin of the Notion web app the user logs in to. */
+      notionOrigin: z.string().url().default("https://app.notion.com"),
+      /**
+       * Confluence group id for Notion groups and teamspaces (keyed by Notion id or name) and for
+       * "workspace" (everyone in the Notion workspace). Used to check that access carries over.
+       */
+      principalMap: z.record(z.string(), z.string()).default({}),
+    })
+    .default({ notionOrigin: "https://app.notion.com", principalMap: {} }),
+  outDir: z.string().default("out"),
+  statePath: z.string().default("n2c.state.json"),
+});
+export type Config = z.infer<typeof ConfigSchema>;
+
+export async function loadConfig(path: string): Promise<Config> {
+  const raw = JSON.parse(await readFile(path, "utf8"));
+  return ConfigSchema.parse(raw);
+}
+
+/** A value the CLI needs: read from an environment variable, otherwise asked on the terminal. */
+export interface SettingSpec {
+  envName: string;
+  /** Question shown on the terminal. */
+  label: string;
+  /** Hide typed characters (tokens). URLs and emails are shown. */
+  secret: boolean;
+  /** Used after the env var and before prompting (e.g. --base-url or the config file). */
+  fallback?: string;
+}
+
+export const SETTINGS = {
+  notionToken: { envName: "NOTION_TOKEN", label: "Notion integration token", secret: true },
+  confluenceEmail: { envName: "CONFLUENCE_EMAIL", label: "Atlassian account email", secret: false },
+  confluenceApiToken: { envName: "CONFLUENCE_API_TOKEN", label: "Atlassian API token", secret: true },
+} as const satisfies Record<string, SettingSpec>;
+
+/**
+ * Resolution order: environment variable, then `fallback`, then a prompt on the terminal.
+ * Without a terminal (CI) a missing value is an error that names the env var.
+ */
+export async function resolveSetting(spec: SettingSpec, env: NodeJS.ProcessEnv, prompt: Prompter): Promise<string> {
+  const v = env[spec.envName]?.trim() || spec.fallback?.trim() || (await prompt(`${spec.label}: `, { secret: spec.secret }));
+  if (!v) throw new Error(`${spec.label} is not set: set ${spec.envName} or run in a terminal to be prompted`);
+  // Checked without echoing the value: a secret must not reach the terminal or logs.
+  if (spec.secret) {
+    const problem = secretProblem(v);
+    if (problem) throw new Error(`${spec.label} ${problem}; give the token alone (no "Bearer ", quotes or extra lines)`);
+  }
+  return v;
+}
+
+/** Site URL: --base-url, then CONFLUENCE_BASE_URL, then confluence.baseUrl, then a prompt. Normalized to the origin. */
+export async function resolveBaseUrl(
+  flag: string | undefined,
+  env: NodeJS.ProcessEnv,
+  config: { confluence?: { baseUrl?: string } } | undefined,
+  prompt: Prompter,
+): Promise<string> {
+  const v = flag ?? (await resolveSetting(
+    {
+      envName: "CONFLUENCE_BASE_URL",
+      label: "Confluence site (e.g. your-site.atlassian.net)",
+      secret: false,
+      fallback: config?.confluence?.baseUrl,
+    },
+    env,
+    prompt,
+  ));
+  const u = new URL(/^https?:\/\//.test(v) ? v : `https://${v}`);
+  return `${u.protocol}//${u.host}`;
+}
+
+/**
+ * Why a token cannot be sent as is, described without its value (it must not reach the
+ * terminal or logs). Tokens are printable ASCII without spaces.
+ */
+export function secretProblem(v: string): string | undefined {
+  if (/\s/.test(v)) return "contains spaces or line breaks";
+  const odd = [...v].filter((c) => c < "!" || c > "~");
+  if (odd.length) {
+    const kinds = [...new Set(odd.map((c) => (c < " " || c === "\x7f" ? "control characters (e.g. from pasting)" : "non-ASCII characters (e.g. full-width)")))];
+    return `contains ${odd.length} ${kinds.join(" and ")} (${v.length} characters in all)`;
+  }
+  return undefined;
+}
