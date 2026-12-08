@@ -1,0 +1,428 @@
+#!/usr/bin/env node
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import pLimit from "p-limit";
+import { join } from "node:path";
+import { Command, InvalidArgumentError } from "commander";
+import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
+import { ttyPrompter } from "./util/prompt.js";
+import { createNotionClient } from "./notion/client.js";
+import { NotionExporter, exportPaths } from "./notion/exporter.js";
+import { ExportStore } from "./export-store.js";
+import { MigrationState } from "./state.js";
+import { normalizeNotionId, notionIdLabel } from "./notion/ids.js";
+import { UserDirectory, emailCandidates, findAccountIdByEmails } from "./users.js";
+import { buildPlan } from "./plan.js";
+import { ConfluenceClient, UserSearchUnavailable } from "./confluence/client.js";
+import { ImpersonateStrategy, ServiceAccountStrategy, type AuthorStrategy } from "./authors.js";
+import { PublicApiDatabaseWriter } from "./databases.js";
+import { Importer } from "./importer.js";
+import { SpaceRouter } from "./spaces.js";
+import { verify } from "./verify.js";
+import { createCredentialStore } from "./auth/credential-store.js";
+import { deleteSession } from "./auth/session-store.js";
+import { assertLoggedIn, hostOf, interactiveLogin, requireSession } from "./browser/auth.js";
+import { launchChromium, probeBackend, selectBackend, type BrowserOptions } from "./browser/backend.js";
+import { DatabaseMigrator } from "./db/migrator.js";
+import { DumpRecordSource, type RecordSource } from "./sharing/records.js";
+import { loadSharingRecords, sharingOf } from "./sharing/sharing.js";
+import { buildSharingRows, sharingCsv, sharingSummary } from "./sharing/report.js";
+import { openNotionSession } from "./sharing/notion-browser.js";
+
+// Progress goes to stderr with the local time, so long steps visibly move.
+const log = (msg: string) => console.error(`${new Date().toLocaleTimeString("en-GB", { hour12: false })} ${msg}`);
+
+// Exports, reports and the state file hold names, emails and content: create everything
+// readable by the current user only (files 0600, directories 0700).
+process.umask(0o077);
+
+const program = new Command()
+  .name("n2c")
+  .description("Notion → Confluence Cloud migration tool")
+  .option("-c, --config <path>", "config file", "n2c.config.json")
+  .option("--base-url <url>", "Confluence site URL, e.g. https://example.atlassian.net (or CONFLUENCE_BASE_URL / confluence.baseUrl)")
+  .option("--insecure-file-store", "store the login session in a 0600 file instead of the OS keyring (for CI / Linux without Secret Service)");
+
+function credentialStore() {
+  return createCredentialStore({ insecureFileStore: program.opts<{ insecureFileStore?: boolean }>().insecureFileStore });
+}
+
+// Resolved once per process so the user is asked at most once for each value.
+const resolved = new Map<string, Promise<string>>();
+function setting(spec: SettingSpec): Promise<string> {
+  if (!resolved.has(spec.envName)) resolved.set(spec.envName, resolveSetting(spec, process.env, ttyPrompter));
+  return resolved.get(spec.envName)!;
+}
+function baseUrl(config?: Config): Promise<string> {
+  if (!resolved.has("CONFLUENCE_BASE_URL")) {
+    resolved.set("CONFLUENCE_BASE_URL", resolveBaseUrl(program.opts<{ baseUrl?: string }>().baseUrl, process.env, config, ttyPrompter));
+  }
+  return resolved.get("CONFLUENCE_BASE_URL")!;
+}
+
+function browserOptions(config: Config, o: { browser?: string; headed?: boolean } = {}): BrowserOptions {
+  const b = config.browser;
+  return {
+    backend: (o.browser as BrowserOptions["backend"] | undefined) ?? b.backend,
+    headless: o.headed ? false : b.headless,
+    chromeChannel: b.chromeChannel,
+    executablePath: b.executablePath,
+    lightpanda: b.lightpanda,
+  };
+}
+
+async function cfg(): Promise<Config> {
+  const config = await loadConfig(program.opts<{ config: string }>().config);
+  // Tighten what earlier versions created with default permissions.
+  await chmod(config.outDir, 0o700).catch(() => undefined);
+  await chmod(config.statePath, 0o600).catch(() => undefined);
+  return config;
+}
+
+async function confluenceClient(config: Config): Promise<ConfluenceClient> {
+  return new ConfluenceClient(
+    await baseUrl(config),
+    await setting(SETTINGS.confluenceEmail),
+    await setting(SETTINGS.confluenceApiToken),
+    { requestsPerSecond: config.confluence.requestsPerSecond, log },
+  );
+}
+
+/** Option parser: a positive integer, refused before anything is written. */
+function positiveInt(v: string): number {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) throw new InvalidArgumentError("expected a positive integer");
+  return n;
+}
+
+const resolvedUsersPath = (config: Config) => join(config.outDir, "atlassian-users.json");
+
+async function loadUsers(config: Config) {
+  return UserDirectory.load(join(exportPaths(config.outDir).root, "users.json"), config.userMapPath, resolvedUsersPath(config));
+}
+
+/** Looks up accountIds by email for Notion users not mapped yet; results are cached in out/. */
+async function resolveUsers(config: Config, client: ConfluenceClient): Promise<{ resolved: number; unresolved: number }> {
+  const dir = await loadUsers(config);
+  const cachePath = resolvedUsersPath(config);
+  const cache: Record<string, string> = JSON.parse(await readFile(cachePath, "utf8").catch(() => "{}"));
+  let unresolved = 0;
+  // A site without user search (no Jira) must not stop the import: those users fall back to
+  // userMapPath and to plain names. Any other failure stops it, because a body written with a
+  // plain name instead of a mention is not written again on later runs.
+  let failure: unknown;
+  const limit = pLimit(4);
+  await Promise.all(
+    dir.unresolvedWithEmail().map((u) =>
+      limit(async () => {
+        if (failure) return void unresolved++;
+        try {
+          const id = await findAccountIdByEmails(client, emailCandidates(u.email!, config.emailAliases, config.emailDomainAliases));
+          if (id) cache[u.notionUserId] = id;
+          else unresolved++;
+        } catch (e) {
+          if (!(e instanceof UserSearchUnavailable)) throw e;
+          failure ??= e;
+          unresolved++;
+        }
+      }),
+    ),
+  );
+  if (failure) log(`${failure instanceof Error ? failure.message : String(failure)}; users not in userMapPath are shown by name`);
+  await writeFile(cachePath, JSON.stringify(cache, null, 2), { mode: 0o600 });
+  return { resolved: Object.keys(cache).length, unresolved };
+}
+
+program
+  .command("export")
+  .description("export Notion to local files (out/notion), downloading attachments")
+  .option("--resume", "skip pages and databases already exported")
+  .option("--update", "export again only what changed in Notion since the last export; gone objects are moved to notion/removed/")
+  .action(async (o: { resume?: boolean; update?: boolean }) => {
+    const config = await cfg();
+    const notion = createNotionClient({
+      token: await setting(SETTINGS.notionToken),
+      apiVersion: config.notion.apiVersion,
+      requestsPerSecond: config.notion.requestsPerSecond,
+    });
+    await new NotionExporter(notion, { outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
+    log("export done");
+  });
+
+program
+  .command("plan")
+  .description("convert the export offline and report unsupported blocks, unmapped users and the page tree")
+  .action(async () => {
+    const config = await cfg();
+    const store = await ExportStore.load(config.outDir);
+    const state = await MigrationState.load(config.statePath);
+    const report = buildPlan(store, state, await loadUsers(config), config);
+    await mkdir(config.outDir, { recursive: true });
+    await writeFile(join(config.outDir, "plan-report.json"), JSON.stringify(report, null, 2));
+    console.log(report.tree.join("\n"));
+    console.log(JSON.stringify({ counts: report.counts, warningsByKind: report.warningsByKind, unmappedUsers: report.unmappedUsers.length, renamedTitles: report.renamedTitles.length }, null, 2));
+    log(`details: ${join(config.outDir, "plan-report.json")}`);
+  });
+
+program
+  .command("import")
+  .description("import the local export into Confluence (multi-pass, resumable)")
+  .option("--dry-run", "only print what would be created")
+  .option("--force", "rewrite bodies even if Notion did not change")
+  .option("--skip-db-content", "skip database fields and entries (browser automation)")
+  .option("--browser <name>", "auto | chromium | lightpanda")
+  .option("--concurrency <n>", "number of databases processed in parallel", positiveInt)
+  .option("--headed", "show the browser (debugging)")
+  .action(async (o: { dryRun?: boolean; force?: boolean; skipDbContent?: boolean; browser?: string; concurrency?: number; headed?: boolean }) => {
+    const config = await cfg();
+    const client = await confluenceClient(config);
+    const store = await ExportStore.load(config.outDir);
+    const state = await MigrationState.load(config.statePath);
+    const spaces = new SpaceRouter(config, store);
+    await spaces.resolve(client);
+    const defaultSpaceKey = spaces.keyOf(config.confluence.spaceId)!;
+    // Space key of a migrated object, from the space recorded when it was created
+    // (index rebuilt lazily when state has grown, i.e. after objects were created).
+    let spaceIndex = new Map<string, string | undefined>();
+    let indexedAt = -1;
+    const spaceKeyOf = (confluenceId: string) => {
+      const entries = state.entries();
+      if (indexedAt !== entries.length) {
+        spaceIndex = new Map(entries.map(([, v]) => [v.confluenceId, v.spaceId]));
+        indexedAt = entries.length;
+      }
+      const sid = spaceIndex.get(confluenceId);
+      return (sid && spaces.keyOf(sid)) || defaultSpaceKey;
+    };
+    // Fail before writing anything if the browser session is missing.
+    const session = o.skipDbContent || o.dryRun || store.databases.size === 0 ? undefined : await requireSession(credentialStore(), await baseUrl(config));
+    if (!o.dryRun) {
+      const r = await resolveUsers(config, client);
+      log(`users: ${r.resolved} mapped to Atlassian accounts, ${r.unresolved} not found by email`);
+    }
+    const users = await loadUsers(config);
+    const authors: AuthorStrategy =
+      config.authorMode === "impersonate"
+        ? new ImpersonateStrategy()
+        : new ServiceAccountStrategy(client, users, { infoPanel: config.convert.sourceInfoPanel });
+    const fillDatabases = session
+      ? async (jobs: import("./db/migrator.js").DbJob[]) => {
+          const firstDb = state.get(jobs[0]!.db.id);
+          const probeUrl = firstDb?.webui ? `${client.baseUrl}/wiki${firstDb.webui}` : undefined;
+          log("  starting the browser and checking the login…");
+          const backend = await selectBackend({ options: browserOptions(config, o), baseUrl: client.baseUrl, state: session, probeUrl, log });
+          try {
+            const w = await backend.openWorker();
+            const browserUser = await assertLoggedIn(w.context, client.baseUrl);
+            await w.close();
+            // Restrictions list the API account; a different browser login would be locked out.
+            const apiUser = await client.currentAccountId();
+            if (browserUser.accountId !== apiUser) {
+              throw new Error("the browser login (n2c login) is a different Atlassian account than the API token; log in with the same account");
+            }
+            await new DatabaseMigrator({
+              client,
+              store,
+              state,
+              users,
+              urls: { baseUrl: client.baseUrl, spaceKeyOf },
+              backend,
+              concurrency: o.concurrency ?? config.browser.concurrency,
+              csvChunkRows: config.browser.csvChunkRows,
+              pasteChunkRows: config.browser.pasteChunkRows,
+              outDir: config.outDir,
+              log,
+            }).run(jobs);
+          } finally {
+            await backend.close();
+          }
+        }
+      : undefined;
+    const importer = new Importer({
+      config,
+      client,
+      store,
+      state,
+      users,
+      authors,
+      databases: new PublicApiDatabaseWriter(client),
+      spaces,
+      fillDatabases,
+      log,
+    });
+    await importer.run(o);
+    log(`import done (warnings: ${importer.warnings.length}, see ${join(config.outDir, "import-report.json")})`);
+  });
+
+program
+  .command("users")
+  .description("map Notion users to Atlassian accounts by email (cached in out/atlassian-users.json; import runs this too)")
+  .action(async () => {
+    const config = await cfg();
+    const r = await resolveUsers(config, await confluenceClient(config));
+    log(`users: ${r.resolved} mapped to Atlassian accounts, ${r.unresolved} not found by email (add them to userMapPath)`);
+  });
+
+program
+  .command("login")
+  .description("log in to Confluence in a browser and store the session in the OS keyring (used to write database fields and entries)")
+  .action(async () => {
+    const config = await cfg().catch(() => undefined);
+    const store = credentialStore();
+    const opts = config ? browserOptions(config) : ({ backend: "chromium", headless: false, chromeChannel: "chrome" } as BrowserOptions);
+    const u = await interactiveLogin({
+      baseUrl: await baseUrl(config),
+      store,
+      log,
+      launch: async () => {
+        const browser = await launchChromium(opts, false);
+        const ctx = await browser.newContext();
+        ctx.on("close", () => void browser.close().catch(() => undefined));
+        return ctx;
+      },
+    });
+    log(`logged in as ${u.displayName ?? u.accountId} (stored in: ${store.kind})`);
+  });
+
+program
+  .command("logout")
+  .description("delete the stored login session")
+  .action(async () => {
+    const config = await cfg().catch(() => undefined);
+    const n = await deleteSession(credentialStore(), hostOf(await baseUrl(config)));
+    log(n ? `deleted the login session (${n} entries)` : "no stored login session");
+  });
+
+program
+  .command("browser-check")
+  .description("check that browser automation works (database iframe, grid, paste events)")
+  .requiredOption("--database-url <url>", "URL of a Confluence database to check against")
+  .option("--browser <name>", "auto | chromium | lightpanda")
+  .option("--headed", "show the browser")
+  .action(async (o: { databaseUrl: string; browser?: string; headed?: boolean }) => {
+    const config = await cfg();
+    const state = await requireSession(credentialStore(), await baseUrl(config));
+    const backend = await selectBackend({ options: browserOptions(config, o), baseUrl: await baseUrl(config), state, log });
+    try {
+      const w = await backend.openWorker();
+      const me = await assertLoggedIn(w.context, await baseUrl(config));
+      await w.close();
+      log(`session ok: ${me.displayName ?? me.accountId}`);
+      const r = await probeBackend(backend, o.databaseUrl);
+      console.log(JSON.stringify({ backend: backend.name, ...r }, null, 2));
+      if (!r.ok) process.exitCode = 1;
+    } finally {
+      await backend.close();
+    }
+  });
+
+program
+  .command("release-restrictions")
+  .description("after the migration: remove the migration account from the restrictions this tool applied")
+  .action(async () => {
+    const config = await cfg();
+    const client = await confluenceClient(config);
+    const store = await ExportStore.load(config.outDir);
+    const state = await MigrationState.load(config.statePath);
+    const spaces = new SpaceRouter(config, store);
+    await spaces.resolve(client);
+    const users = await loadUsers(config);
+    const importer = new Importer({
+      config,
+      client,
+      store,
+      state,
+      users,
+      authors: new ServiceAccountStrategy(client, users, { infoPanel: false }),
+      databases: new PublicApiDatabaseWriter(client),
+      spaces,
+      log,
+    });
+    const r = await importer.releaseRestrictions();
+    log(`restrictions: migration account removed from ${r.released}, kept on ${r.skipped} (no one else listed)`);
+  });
+
+program
+  .command("sharing-report")
+  .description("compare Notion sharing with the restrictions n2c sets (asks you to log in to Notion in a browser)")
+  .option("--dump", "also save the raw Notion responses to out/notion-sharing-raw (to check the parser)")
+  .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
+  .action(async (o: { dump?: boolean; fromDump?: string }) => {
+    const config = await cfg();
+    const store = await ExportStore.load(config.outDir);
+    const users = await loadUsers(config);
+    const spaces = new SpaceRouter(config, store); // offline: spaces given by key show as "key:<KEY>"
+    // Only restrictionsFor is used, which reads config, store, spaces and users (no API calls).
+    const importer = new Importer({ config, store, spaces, users, log } as unknown as ConstructorParameters<typeof Importer>[0]);
+    const ids = [...store.databases.keys(), ...store.pages.keys()];
+    let source: RecordSource;
+    let close = async () => undefined as void;
+    if (o.fromDump) source = await DumpRecordSource.load(o.fromDump);
+    else {
+      const s = await openNotionSession({
+        browser: browserOptions(config),
+        origin: config.sharing.notionOrigin,
+        dumpDir: o.dump ? join(config.outDir, "notion-sharing-raw") : undefined,
+        log,
+      });
+      source = s.source;
+      close = s.close;
+    }
+    try {
+      const cache = await loadSharingRecords(source, ids);
+      const rows = buildSharingRows({
+        store,
+        sharingOf: (id) => sharingOf(cache, id),
+        users,
+        principalMap: config.sharing.principalMap,
+        spaceOf: (id) => spaces.spaceIdFor(id),
+        restrictionsFor: (id) => importer.restrictionsFor(id),
+      });
+      const summary = sharingSummary(rows);
+      await mkdir(config.outDir, { recursive: true });
+      await writeFile(join(config.outDir, "sharing-report.csv"), sharingCsv(rows));
+      await writeFile(join(config.outDir, "sharing-summary.json"), JSON.stringify(summary, null, 2));
+      console.log(JSON.stringify(summary, null, 2));
+      log(`details: ${join(config.outDir, "sharing-report.csv")} (${rows.filter((r) => r.concerns.length).length} of ${rows.length} objects have concerns)`);
+    } finally {
+      await close();
+    }
+  });
+
+program
+  .command("lookup <id>")
+  .description("find a migrated object by Notion id/URL or Confluence id, using the local state file")
+  .action(async (id: string) => {
+    const config = await cfg();
+    const state = await MigrationState.load(config.statePath);
+    const notionId = normalizeNotionId(id);
+    const hits = state.entries().filter(([n, m]) => n === notionId || m.confluenceId === id || m.entryId === id);
+    if (!hits.length) {
+      log(`not found in ${config.statePath}: ${id}`);
+      process.exitCode = 1;
+      return;
+    }
+    const base = await baseUrl(config);
+    for (const [n, m] of hits) {
+      const url = m.webui ? `${base}/wiki${m.webui}` : `${base}/wiki/pages/viewpage.action?pageId=${m.confluenceId}`;
+      console.log(JSON.stringify({ notionId: n, kind: m.kind, confluenceId: m.confluenceId, url, label: notionIdLabel(n) }, null, 2));
+    }
+  });
+
+program
+  .command("verify")
+  .description("cross-check the export, the state file and Confluence")
+  .action(async () => {
+    const config = await cfg();
+    const report = await verify(
+      await ExportStore.load(config.outDir),
+      await MigrationState.load(config.statePath),
+      await confluenceClient(config),
+    );
+    console.log(JSON.stringify(report, null, 2));
+    if (report.notMigrated.length || report.missingInConfluence.length || report.bodyPending.length) process.exitCode = 1;
+  });
+
+program.parseAsync().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

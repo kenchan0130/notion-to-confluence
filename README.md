@@ -1,0 +1,374 @@
+# notion-to-confluence
+
+A CLI (`n2c`) that migrates Notion pages and databases to Confluence Cloud through their APIs.
+
+Confluence's built-in Notion importer cannot do the following. This tool fills those gaps:
+
+- Keep the Notion id and the original author/dates on each Confluence page (content property `n2c.source` and an info panel at the top of the page).
+- Turn code blocks into Confluence code blocks with a language. The default is the native ADF `codeBlock`, which is Confluence's current best practice; the legacy `code` macro is optional.
+- Rewrite links between pages and mentions into Confluence links and mentions.
+- Apply view/edit restrictions from rules in the config file.
+- Turn Notion databases into Confluence Databases, including field types, entries, users, page links and relations, and mirror Notion's placement: a standalone database, an inline database embedded in a page body, and pages under database rows.
+
+## How it works
+
+```
+export   Notion → out/notion/ (JSON + attachments)
+plan     convert offline; report unsupported blocks and unmapped users
+users    map Notion users to Atlassian accounts by email (import does this too)
+lookup   find a migrated object by Notion id/URL or Confluence id
+release-restrictions  after the migration, remove the migration account from restrictions
+import   out/ → Confluence (progress is recorded in n2c.state.json; re-running resumes)
+           1. create every page and database
+           2. write page bodies
+           3. write database fields and entries (browser automation)
+verify   cross-check the export, the state file and Confluence
+```
+
+- Attachments are downloaded during `export`, because Notion's file URLs expire after about an hour.
+- Pass 1 creates every page with a stub body so that all ids exist. Pass 2 writes bodies with links and mentions resolved.
+- A page or database that fails does not stop the others. It is listed under `failures` in `out/import-report.json`, the children of a page that could not be created are skipped, and the exit code is 1. Re-run `import` to retry them.
+- The local `n2c.state.json` is the source of truth for the Notion id → Confluence id mapping. Content property values cannot be searched with CQL.
+
+## Setup
+
+n2c is not published to npm; run it from a clone of this repository. It needs Node.js 22 or
+later and Google Chrome (for the database steps).
+
+```sh
+git clone https://github.com/kenchan0130/notion-to-confluence.git
+cd notion-to-confluence
+npm ci
+cp n2c.config.example.json n2c.config.json   # then edit the values
+npm run n2c -- --help
+```
+
+Every command in this README is run as `npm run n2c -- <command>` from the repository. Where it
+says `n2c <command>`, that is short for the same. To have a plain `n2c` command instead, build
+and link it once: `npm run build && npm link` (undo with `npm unlink -g notion-to-confluence`).
+
+### Notion: the connection and its access
+
+The export reads Notion through an internal connection (integration). It sees only the pages
+and databases that were shared with it, and everything under them.
+
+1. **Create the connection** (a Workspace Owner has to do this) in the developer portal,
+   https://www.notion.so/profile/integrations, as an internal connection for the workspace
+   being migrated.
+2. **Capabilities:** enable
+   - Read content
+   - Read comments
+   - **Read user information including email addresses** (emails map people to Atlassian accounts)
+
+   No insert or update capability is needed: the export only reads.
+3. **Give it access to everything to migrate.** Sharing a page shares everything under it.
+   - Teamspace and workspace pages: a connection owner (its creator and the Workspace Owners)
+     opens the connection's **Content access** tab in the developer portal, clicks **Edit access**
+     and selects the top-level pages and databases; or anyone who can edit a page shares it from
+     the page's `•••` menu → **Connections**.
+   - **Private pages** (the "Private" section): only the person who owns them can see them, so
+     only they can share them, and the Content access picker of a Workspace Owner does not list
+     them. Other members cannot open the developer portal's Content access tab of the connection,
+     so ask each owner to open their top-level private page and use `•••` → **Connections** →
+     the connection's name (everything under it follows), or to move the pages into a teamspace
+     first. If a workspace setting stops members from adding connections, a Workspace Owner has
+     to allow it for the time of the migration. See
+     [Target spaces, private pages and restrictions](#target-spaces-private-pages-and-restrictions)
+     for keeping them private in Confluence.
+   - Databases synced from another tool (e.g. a Jira sync) are read like any other database.
+4. **Copy the token** ("Internal integration secret") and set `NOTION_TOKEN`, or paste it when
+   prompted (see below). Paste the token alone, with the input method set to direct input.
+5. **List the roots** in `notion.rootIds`: the ids of the top-level pages or databases to
+   migrate (the 32 hex characters at the end of a Notion URL).
+6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
+   simply missing. `n2c sharing-report` shows who can open each object in Notion.
+
+The Notion API version is pinned to `2025-09-03` (`notion.apiVersion`). In this version one database can have several data sources.
+
+For `n2c sharing-report`, log in to Notion in the window it opens with an account that can see
+the migrated pages (a Workspace Owner sees the most; nobody sees other people's private pages).
+
+### Confluence Cloud: the migration account
+
+Everything is written by one Atlassian account, "the migration account": through its API token
+for the REST calls, and through its browser session (`n2c login`) for the database UI. **Use the
+same account for both**: restrictions set by n2c include the API token's account, so a different
+browser account could not open restricted databases.
+
+1. **Pick the account.** A dedicated account (e.g. "Notion migration") makes the migrated
+   content's authorship clear; your own account works too. Pages, comments and databases are
+   created by this account (the original authors are kept in the info panel and comments).
+2. **Product access:** Confluence on the site. To look people up by email (`n2c users`, run by
+   `import`), the site also needs Jira and the account needs the "Browse users and groups"
+   global permission; otherwise map people in `user-map.csv` (see [User mapping](#user-mapping)).
+3. **Target spaces:** create them first (n2c does not create spaces) and make the migration
+   account a **space admin** of each one (Space settings → Users / permissions). Admin covers
+   everything n2c does: creating pages, databases, comments, attachments and labels, and
+   setting page and database restrictions. Without admin, it needs at least: view, add pages,
+   add comments, add attachments, add/delete restrictions, and permission to create
+   databases.
+4. **Personal spaces** used for private pages (`spaceKey: "~<accountId>"` in `spaces`): the
+   owner of each personal space, or a site admin, has to add the migration account with the
+   permissions above.
+5. **API token:** create one at https://id.atlassian.com/manage-profile/security/api-tokens while
+   logged in as the migration account. Use an API token **without scopes** (the classic kind):
+   n2c calls the site URL directly, which scoped tokens cannot use.
+6. **Browser session:** run `n2c login` and log in as the migration account
+   (see [Browser login](#browser-login-needed-for-databases)).
+7. **Parent page (optional):** `confluence.rootParentId` puts everything under one page;
+   otherwise it goes under the space homepage.
+8. **Notifications:** creating many pages notifies people who watch the space or the parent
+   page. Tell them, or have them stop watching, before a large import.
+9. **After the migration:** run `n2c release-restrictions` to take the migration account out of
+   the restrictions it was added to, then remove its space admin rights if it should not keep
+   them.
+
+Settings:
+
+- Site URL, e.g. `https://your-site.atlassian.net`
+- The migration account's email
+- Its API token
+
+### Where settings come from
+
+Each value is read from its environment variable when set. Otherwise the tool asks for it on the terminal (`/dev/tty`, so prompting works even when stdin/stdout are piped). Tokens are typed without echo; the URL and email are shown. Each value is asked at most once per run.
+
+| Value | Environment variable | Other sources (before prompting) | Input echoed |
+|---|---|---|---|
+| Confluence site URL | `CONFLUENCE_BASE_URL` | `--base-url` (takes precedence), `confluence.baseUrl` in `n2c.config.json` | yes |
+| Atlassian account email | `CONFLUENCE_EMAIL` | | yes |
+| Atlassian API token | `CONFLUENCE_API_TOKEN` | | no |
+| Notion integration token | `NOTION_TOKEN` | | no |
+
+The site URL may be given without the scheme or with a path (`your-site.atlassian.net`, `https://your-site.atlassian.net/wiki/`); it is normalized to `https://your-site.atlassian.net`.
+
+Without a terminal (CI), a missing value is an error naming the environment variable to set.
+
+### Browser login (needed for databases)
+
+Confluence Databases has no public API for writing fields or entries, so the tool drives the Confluence UI in a browser. Store a browser session once:
+
+```sh
+npm run n2c -- login     # asks for the site URL if not set; a browser opens; log in as usual (SSO and 2FA work)
+npm run n2c -- logout    # delete the stored session
+```
+
+- The session (Playwright `storageState`) is stored in the **OS keyring**: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux. Service `n2c`, account `storage-state:<site host>`.
+- It is gzipped, base64-encoded and split into chunks so that each fits Windows' per-credential limit (about 2.5KB): `…#0`, `#1`, … plus a `#meta` entry with the chunk count and a sha256. On load the chunks are reassembled and checked against the sha256; a corrupt session asks you to run `n2c login` again.
+- The session is handed to the browser in memory. It is never written to disk and its values are never logged.
+- For CI or Linux without a Secret Service, `--insecure-file-store` stores it in `.n2c/insecure-credentials/` with 0600 permissions. **That file is your login; handle it accordingly.**
+- If the session has expired, `import` stops before writing anything and tells you to run `n2c login`.
+- The tool uses your installed Chrome (`browser.chromeChannel`, default `chrome`). It does not download Playwright browsers.
+
+### User mapping
+
+Mentions, user fields and authors need each Notion user's Atlassian accountId. `n2c users` (also run by `import`) looks every Notion user that has an email up in the site's user search (`/rest/api/3/user/search`, which needs Jira on the site) and caches the result in `out/atlassian-users.json`. People it cannot find, and bots without an email, can be added to `user-map.csv`, which wins over the lookup:
+
+```csv
+notion_user_id,email,atlassian_account_id
+<notion user id>,,<accountId>
+,someone@example.com,<accountId>
+```
+
+When people use a different address on the Atlassian side, list it in the config instead:
+
+```json
+"emailAliases": { "alice@example.com": ["alice.smith@example.org"] },
+"emailDomainAliases": { "example.com": ["example.org"] }
+```
+
+Each Notion email is tried first, then its `emailAliases`, then the same name at each `emailDomainAliases` domain. The first address that finds an account wins.
+
+People who cannot be mapped become plain "@name" text and are listed in the `plan` report.
+
+## Target spaces, private pages and restrictions
+
+`spaces` and `restrictions` are lists of rules on the Notion tree. A rule names Notion pages or databases and applies to them and everything under them; the nearest rule wins. Everything without a `spaces` rule goes to `confluence.spaceId`.
+
+```json
+"spaces": [
+  { "notionIds": ["<teamspace root page>"], "spaceKey": "TEAM" },
+  { "notionIds": ["<someone's private page>"], "spaceKey": "~<their accountId>", "parentId": "<optional page id>" }
+],
+"restrictions": [
+  { "notionIds": ["<someone's private page>"], "ownerOnly": true },
+  { "notionIds": ["<page>"], "read": { "users": [], "groups": ["<group id>"] } }
+]
+```
+
+- Titles only have to be unique within a space, so repeats are resolved per space.
+- `ownerOnly` limits viewing and editing to the Notion creator of the named page. If that person has no Atlassian account mapping, the page stays restricted to the migration account and the report says so. It never falls back to unrestricted.
+- Restrictions are applied right after each page or database is created, while it is still an empty stub, and re-applied on later runs only when the rule changed.
+- The migration account is added to every restriction so that later passes and re-runs keep working (an `import` after `release-restrictions` adds it back only to the pages and databases it writes, and then says to run `release-restrictions` again). Run `n2c release-restrictions` when the migration is finished. It leaves the account on anything where no one else is listed, because an empty restriction would make the page open.
+- Private pages: the connection only sees pages shared with it, and only the owner of a private page can share it (see [Notion: the connection and its access](#notion-the-connection-and-its-access)). Ask owners to share them (or move them to a teamspace) before `export`. To keep them private in Confluence, combine a `spaces` rule (their personal space or a restricted parent) with `ownerOnly`.
+
+### Checking access before migrating (`n2c sharing-report`)
+
+The Notion API does not expose sharing, so `n2c sharing-report` opens a browser window on Notion, waits for you to log in, and reads each exported page's sharing through the Notion web app's own requests in that window. The Notion session is not stored; n2c never reads cookies or tokens. It writes:
+
+- `out/sharing-report.csv`: one row per page, database and row, with who it is shared with in Notion (inherited from the nearest ancestor with its own sharing), the Confluence space, the restriction n2c will set, and concerns: public in Notion; limited in Notion but open to the whole Confluence space; someone who can open it in Notion is not in the restriction; people or groups with no Confluence equivalent.
+- `out/sharing-summary.json`: counts per space.
+
+Notion groups, teamspaces and the whole workspace are matched to Confluence groups through `sharing.principalMap` (key: Notion id or name, or `workspace`; value: Confluence group id). People are matched through the user mapping.
+
+The Notion requests are not an official API and their format has not been checked yet. Run with `--dump` to keep the raw responses in `out/notion-sharing-raw/`, and `--from-dump out/notion-sharing-raw` to rebuild the report from them without opening Notion.
+
+## Finding migrated content by Notion id
+
+| Where | What |
+|---|---|
+| Labels on every page and database | `from-notion` and `notion-<id without dashes>`. CQL: `label = "notion-0123456789abcdef0123456789abcdef"` |
+| Info panel at the top of each page | link to the Notion original and `Notion ID: <id without dashes>` as plain text, so site search finds it |
+| Content property `n2c.source` on pages and databases | Notion id, URL, authors and times (JSON; read it through the API) |
+| `Notion ID` field of each database | the Notion id of the row |
+| `n2c lookup <id or URL>` | the Confluence URL, from the local state file |
+
+Content properties cannot be searched with CQL: that needs an index schema, which only Connect apps can register. Set `convert.labels: false` to skip the labels.
+
+## Usage
+
+```sh
+npm run n2c -- export            # --resume skips what is already exported; --update re-exports only changes
+npm run n2c -- plan              # details in out/plan-report.json
+npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
+npm run n2c -- import --dry-run
+npm run n2c -- import            # --force rewrites bodies even if Notion did not change
+npm run n2c -- verify
+```
+
+### Keeping up with Notion (`export --update`)
+
+After the first migration, `export --update` re-reads only what changed in Notion and a following `import` writes just that:
+
+- A page is fetched again only when its `last_edited_time` differs from the exported file (database rows are compared using the data source query, so an unchanged row costs no call). Notion rounds that time to the minute, so a file written within a minute of the edit is fetched again too.
+- Notion does not always move a page's `last_edited_time`: blocks deleted through the API (not the Notion editor) leave it as it was, so `--update` misses that change. Edit the page in Notion, or run `import --force`, to write it again.
+- Adding a comment does not change a page's `last_edited_time` either, so `--update` keeps the comments of unchanged pages. A full `export` reads them all again; `import` then posts the new ones.
+- New pages, databases and rows are added. Databases are always re-read for their row lists.
+- Objects that are gone (deleted, archived, moved out of the roots, or no longer shared with the integration) are listed in `out/notion/update-report.json` and their files moved to `out/notion/removed/`. Nothing is deleted in Confluence: review the report and remove or archive those pages by hand.
+- `import` then rewrites the bodies whose Notion edit time changed (renaming pages renamed in Notion; database titles are not renamed), adds the new objects and rows, and repairs changed database values.
+
+Main `import` options:
+
+| Option | Meaning |
+|---|---|
+| `--skip-db-content` | Do not write database fields and entries (no browser). Databases are still created, restricted and embedded. |
+| `--browser auto\|chromium\|lightpanda` | Browser backend (default: `browser.backend`). |
+| `--concurrency N` | Databases processed in parallel (default 4). |
+| `--headed` | Show the browser (for debugging). |
+
+Check that browser automation works before migrating:
+
+```sh
+npm run n2c -- browser-check --database-url https://<site>.atlassian.net/wiki/spaces/<KEY>/database/<id> --headed
+```
+
+## Database migration
+
+### Placement
+
+| Notion | Confluence |
+|---|---|
+| Standalone (full-page) database | Database in the page tree |
+| Inline database in a page body | Database created as a child of that page, embedded at the same position (ADF `native-embed:database`) |
+| Linked database view (`link_to_page`) | Embed of the already migrated database |
+| Row pages and their sub-pages | Child pages of the database, linked to the entry through the `Page` column; sub-pages stay ordinary children |
+
+### Field types
+
+| Notion | Confluence | Written by |
+|---|---|---|
+| title, text, email, phone, unique id, formula, rollup, files | Text | CSV import (repaired by paste on re-runs) |
+| number / checkbox / url | Number / Checkbox / Link | CSV import (repaired by paste on re-runs) |
+| select, status / multi-select | Tag (multi-select allows several values) | Paste (creates missing options) |
+| date, created time, last edited time | Date | CSV import (repaired by paste on re-runs) |
+| people, created by, last edited by | User (notifications off) | paste |
+| relation | Entry link | paste, after every database has its entries |
+
+Extra columns are added: `Notion ID`, `Created`, `Last edited`, `Page` (the row's body page) and `Created by`. Databases with several data sources also get `Data source`. Text cells are indexed by site search, so searching for a Notion id or a word in a text column finds the database (checked 2026-12-08).
+
+### Steps
+
+1. Create the database with the public API; set permissions and the `n2c.source` property (Notion id).
+2. Create the fields in the UI. Fields are created in plan order. The import CSV is built in the grid's column order, with blank cells under the columns filled by paste, so it lands right however the import maps columns, also after fields were appended on a later run. The 3 default fields and 5 empty rows of a new database are removed.
+3. Import the basic columns with CSV import, mode "add data to existing fields", which also creates the entries (200 rows per import).
+4. Read the entries through the public API and map Notion rows to entries through the `Notion ID` column.
+5. Fill user, page-link and tag columns by pasting an HTML table, 50 rows per paste. On a re-run that imports no new rows, CSV columns whose values differ from the export (for example edited by hand) are repaired the same way, as plain text; the `Notion ID` column is never overwritten. (CSV import drops tag values that have no option yet; a pasted tag creates its option.) The paste event is dispatched to the selected cell, so no system clipboard or window focus is needed. Rows are addressed by their entry id, so the grid's sort order does not matter.
+6. After all databases are done, paste relation columns the same way (first making sure each entry link field points at its target database).
+7. Read every cell back through the public API, compare it with the expected value, and write differences to `out/database-report.json`.
+
+Databases are processed in parallel (`--concurrency`); each runs in its own browser tab.
+
+### Browser backends
+
+| `browser.backend` | Behavior |
+|---|---|
+| `auto` (default) | Try Lightpanda first if it is configured; fall back to Chrome if the self-check fails. |
+| `chromium` | Installed Chrome; one browser, one context per database. |
+| `lightpanda` | Lightpanda only (`browser.lightpanda.endpoint` or `binaryPath`). One page per connection, so one connection/process per worker. |
+
+Lightpanda skips rendering, so it is lighter and faster, but it is not yet proven for this use:
+
+- The Confluence database UI runs **inside an iframe**, and Lightpanda reportedly does not load iframes by default.
+- It does no layout, so coordinate clicks are impossible (this tool does not use them).
+- Support for the paste events used to fill cells is unknown.
+
+That is why `auto` runs a self-check first (iframe, grid, paste events) and falls back to Chrome when it fails.
+
+## Configuration
+
+See `n2c.config.example.json`. Main keys:
+
+| Key | Meaning |
+|---|---|
+| `notion.requestsPerSecond`, `notion.concurrency` | Export pace and parallelism: at most 3 requests per second by default (Notion's average limit), 6 objects at a time to overlap latency and downloads. |
+| `confluence.requestsPerSecond`, `confluence.concurrency` | Import pace and parallelism: at most 10 requests per second and 8 pages at a time by default. |
+| `notion.maxRowsPerDatabase` | For trial runs: export at most this many rows per data source. Relations pointing at rows left out are dropped and listed as warnings. With `export --update` it keeps the rows exported before and adds the rows created since, so new rows do not push exported ones out (a database the previous export did not have takes the cap as usual). |
+| `notion.blockComments` | Also read comments on blocks (inline comments), default `true`. Listing a page's comments does not include them, so each block costs one more request; `false` makes exports faster. |
+| `convert.codeBlockStyle` | `adf`: native ADF `codeBlock` (default). `macro`: legacy `code` macro (experimental; becomes `codeBlock` inside lists). |
+| `convert.sourceInfoPanel` | Show the original author, dates and a link to the Notion original at the top of each page. |
+| `authorMode` | `service-account` (default). `impersonate` is not implemented. |
+| `browser.*` | Browser automation: `backend`, `headless`, `chromeChannel`, `executablePath`, `lightpanda`, `concurrency`, `csvChunkRows`, `pasteChunkRows`. |
+| `sharing.*` | `n2c sharing-report`: `notionOrigin` (the page opened for the login, default `https://app.notion.com`; requests then go to whichever Notion host the window is on) and `principalMap` (Notion group/teamspace id or name, or `workspace` → Confluence group id). |
+| `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id (for pages and databases alike). The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
+
+## Throughput
+
+- Every request goes through one pace per service that starts at `requestsPerSecond`, halves on each 429 and recovers gradually, so raising the limits is safe: a server that pushes back slows the whole run down instead of failing it. 429 answers are retried after the delay the server asks for.
+- `export` works on `notion.concurrency` objects at a time. Notion's limit (about 3 requests per second) is what bounds it.
+- `import` creates objects level by level (parents first) and writes bodies `confluence.concurrency` at a time; databases run in parallel browser tabs (`--concurrency`, `browser.concurrency`), where memory and CPU are the limit.
+
+## Interrupted and failed runs
+
+Every command can be stopped (Ctrl+C, a crash, a closed terminal) and run again. An object that fails (an API error, a timeout) does not stop the others: `export` lists it in `out/notion/export-failures.json` and `import` in `out/import-report.json`, both exit with code 1, and running the same command again (`export --resume` for an export) retries just those.
+
+| Command | After an interruption |
+|---|---|
+| `export` | Run `export --resume`: it skips what was written and walks on from it. A plain `export` says so and starts over. Files are written atomically, so none is left half-written. |
+| `export --update` | Run `export --update` again. Pages fetched before the stop count as unchanged; the report and `notion/removed/` are only written at the end. |
+| `import` | Run `import` again. Progress is saved after each step (state file, written atomically): created objects are found again, a stub page or an empty database left by a create that was cut off is taken over, bodies and database values are compared and written again only when needed. |
+| `sharing-report`, `verify`, `release-restrictions` | Run again; they change nothing that a repeat would break. |
+
+Two gaps remain: a footer comment posted just before the stop, and not recorded yet, is posted again; and an `import` stopped inside the Confluence database UI may leave a placeholder entry, which the next run removes.
+
+## Limitations
+
+- **Authors and creation dates are not preserved.** Content written through the public API is created by the migration account at migration time. The originals are kept in the `n2c.source` property and the info panel.
+- **`authorMode: impersonate` (Connect `ACT_AS_USER`) is not implemented.** Connect reaches end of support on 2027-01-31.
+- **Resolved Notion comments cannot be migrated**; the API does not return them. Unresolved comments, on the page and on its blocks, become footer comments that name the original author (and the start of the block's text for a block comment); each is posted once (a resumed run does not repeat them, and comments added in Notion later are posted on a re-run).
+- **Database fields and entries are written by automating the Confluence UI.** This is not an officially supported path, and changes to the UI can break it. All DOM hooks are in `src/browser/selectors.ts`; those not yet exercised against a live site are marked `TODO(verify)`.
+- **Formulas and rollups are migrated as static values** from the time of the export. Confluence Databases has no formula equivalent.
+- **Dates keep only the date.** Time of day and the end of a range are dropped (and reported).
+- **Public API reads lag UI writes by 10 seconds or more.** Verification polls until the data appears.
+- Values whose field type was changed later in the UI read back as empty through the public API (observed on a live site), so fields are created with the right type before values are imported.
+- Equation blocks become LaTeX code blocks.
+- Layouts with 4 or more columns are stacked vertically.
+- Notion's edit history is not migrated.
+
+## Development
+
+```sh
+npm run typecheck
+npm test
+```
+
+See [AGENTS.md](AGENTS.md) for the code layout, the invariants and the Confluence UI behaviour the database migration relies on.

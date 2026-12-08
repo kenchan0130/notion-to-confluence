@@ -1,0 +1,61 @@
+import type { ExportStore } from "./export-store.js";
+
+const DEFAULT_TITLE = "Untitled";
+
+/** Confluence titles are limited to 255 characters; cut the base so the suffix still fits. */
+export const MAX_TITLE = 255;
+export function fitTitle(base: string, suffix = ""): string {
+  const room = MAX_TITLE - [...suffix].length;
+  const chars = [...base];
+  return (chars.length > room ? chars.slice(0, room).join("").trimEnd() : base) + suffix;
+}
+
+/**
+ * Notion allows the same title many times; Confluence allows a title once per space, for pages
+ * and databases alike. This picks a Confluence title for every exported object up front:
+ * - the first object with a title (parents first) keeps it;
+ * - later ones get their parent's title, "Title (Parent)", when that is still free;
+ * - otherwise the tail of their Notion id, "Title (89abcdef)".
+ * The result depends only on the export, so dry runs, plans and re-runs agree.
+ * Titles already taken in the space by other content are handled when creating.
+ */
+export function planTitles(store: ExportStore, spaceOf: (notionId: string) => string = () => ""): Map<string, string> {
+  const ordered = store.topologicalOrder();
+  const base = (o: { title: string }) => fitTitle(o.title.trim() || DEFAULT_TITLE);
+  // Titles only have to be unique within one space.
+  let space = "";
+  const key = (t: string) => `${space}\u0000${t.toLowerCase()}`;
+  const counts = new Map<string, number>();
+  for (const o of ordered) {
+    space = spaceOf(o.id);
+    counts.set(key(base(o)), (counts.get(key(base(o))) ?? 0) + 1);
+  }
+
+  const taken = new Set<string>();
+  // Titles that stay as they are must not be taken by a renamed object.
+  for (const t of counts.keys()) taken.add(t);
+  const seen = new Set<string>();
+  const out = new Map<string, string>();
+  for (const o of ordered) {
+    space = spaceOf(o.id);
+    const title = base(o);
+    if (!seen.has(key(title))) {
+      seen.add(key(title));
+      out.set(o.id, title);
+      continue;
+    }
+    const pid = store.parentOf(o);
+    const parent = pid ? (store.pages.get(pid) ?? store.databases.get(pid)) : undefined;
+    const parentTitle = parent ? (out.get(parent.id) ?? base(parent)) : undefined;
+    const compact = o.id.replaceAll("-", "");
+    const candidates = [
+      ...(parentTitle && key(parentTitle) !== key(title) ? [fitTitle(title, ` (${fitTitle(parentTitle).slice(0, 100)})`)] : []),
+      fitTitle(title, ` (${compact.slice(-8)})`),
+      fitTitle(title, ` (${compact})`),
+    ];
+    const chosen = candidates.find((c) => !taken.has(key(c))) ?? candidates.at(-1)!;
+    taken.add(key(chosen));
+    out.set(o.id, chosen);
+  }
+  return out;
+}

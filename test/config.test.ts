@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from "vitest";
+import { resolveBaseUrl, resolveSetting, SETTINGS } from "../src/config.js";
+import type { Prompter } from "../src/util/prompt.js";
+
+const noTty: Prompter = async () => undefined;
+
+describe("resolveSetting", () => {
+  it("trims an env value and refuses a secret with inner whitespace without echoing it", async () => {
+    const prompt = async () => undefined;
+    await expect(resolveSetting(SETTINGS.notionToken, { NOTION_TOKEN: " t\n" }, prompt)).resolves.toBe("t");
+    const err = await resolveSetting(SETTINGS.notionToken, { NOTION_TOKEN: "Bearer t-example" }, prompt).catch((e: Error) => e);
+    expect(String(err)).toMatch(/contains spaces/);
+    expect(String(err)).not.toContain("t-example");
+    const ctl = await resolveSetting(SETTINGS.notionToken, { NOTION_TOKEN: "\x1b[200~t-example\x1b[201~" }, prompt).catch((e: Error) => e);
+    expect(String(ctl)).toMatch(/control characters/);
+    const wide = await resolveSetting(SETTINGS.notionToken, { NOTION_TOKEN: "ｔ-example" }, prompt).catch((e: Error) => e);
+    expect(String(wide)).toMatch(/non-ASCII/);
+    expect(String(wide)).not.toContain("example");
+  });
+
+  it("uses the environment variable without prompting", async () => {
+    const prompt = vi.fn<Prompter>();
+    await expect(resolveSetting(SETTINGS.confluenceApiToken, { CONFLUENCE_API_TOKEN: "t" }, prompt)).resolves.toBe("t");
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("prompts on the terminal when the env var is missing, hiding tokens", async () => {
+    const prompt = vi.fn<Prompter>(async () => "typed");
+    await expect(resolveSetting(SETTINGS.confluenceApiToken, {}, prompt)).resolves.toBe("typed");
+    expect(prompt).toHaveBeenCalledWith(expect.stringContaining("API token"), { secret: true });
+  });
+
+  it("shows typed input for non-secret values such as the email", async () => {
+    const prompt = vi.fn<Prompter>(async () => "me@example.com");
+    await resolveSetting(SETTINGS.confluenceEmail, {}, prompt);
+    expect(prompt).toHaveBeenCalledWith(expect.any(String), { secret: false });
+  });
+
+  it("fails with the env var name when there is no terminal", async () => {
+    await expect(resolveSetting(SETTINGS.notionToken, {}, noTty)).rejects.toThrow(/NOTION_TOKEN/);
+  });
+});
+
+describe("resolveBaseUrl", () => {
+  const cfg = { confluence: { baseUrl: "https://config.example.com/" } };
+  const env = { CONFLUENCE_BASE_URL: "https://env.example.com" };
+
+  it("prefers --base-url, then the env var, then the config file", async () => {
+    await expect(resolveBaseUrl("https://flag.example.com", env, cfg, noTty)).resolves.toBe("https://flag.example.com");
+    await expect(resolveBaseUrl(undefined, env, cfg, noTty)).resolves.toBe("https://env.example.com");
+    await expect(resolveBaseUrl(undefined, {}, cfg, noTty)).resolves.toBe("https://config.example.com");
+  });
+
+  it("prompts for the URL with visible input and normalizes it to the origin", async () => {
+    const prompt = vi.fn<Prompter>(async () => "site.example.com/wiki/");
+    await expect(resolveBaseUrl(undefined, {}, undefined, prompt)).resolves.toBe("https://site.example.com");
+    expect(prompt).toHaveBeenCalledWith(expect.stringContaining("Confluence site"), { secret: false });
+  });
+
+  it("fails with guidance when there is no terminal", async () => {
+    await expect(resolveBaseUrl(undefined, {}, undefined, noTty)).rejects.toThrow(/CONFLUENCE_BASE_URL/);
+  });
+});

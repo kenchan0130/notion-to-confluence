@@ -1,0 +1,62 @@
+{
+  "name": "notion-to-confluence",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Migrate Notion pages and databases to Confluence Cloud via API",
+  "homepage": "https://github.com/kenchan0130/notion-to-confluence#readme",
+  "bugs": {
+    "url": "https://github.com/kenchan0130/notion-to-confluence/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kenchan0130/notion-to-confluence.git"
+  },
+  "license": "MIT",
+  "author": "Tadayuki Onishi",
+  "type": "module",
+  "bin": {
+    "n2c": "./dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "n2c": "tsx src/cli.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@atlaskit/adf-utils": "^20.9.85",
+    "@inquirer/prompts": "^8.8.2",
+    "@napi-rs/keyring": "^2.1.2",
+    "@notionhq/client": "^5.34.0",
+    "async-mutex": "^0.5.0",
+    "commander": "^15.1.0",
+    "confluence.js": "^3.3.1",
+    "csv-parse": "^7.0.3",
+    "csv-stringify": "^6.9.0",
+    "es-toolkit": "^1.53.2",
+    "hast-util-to-html": "^9.0.7",
+    "hastscript": "^9.0.3",
+    "ky": "^2.2.0",
+    "p-limit": "^7.3.3",
+    "p-retry": "^9.0.0",
+    "p-throttle": "^8.1.1",
+    "p-wait-for": "^7.0.0",
+    "playwright-core": "^1.65.2",
+    "write-file-atomic": "^8.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/hast": "^3.0.5",
+    "@types/node": "^26.6.11",
+    "@types/write-file-atomic": "^4.0.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "prosemirror-view": "^1.42.3"
+  }
+}
