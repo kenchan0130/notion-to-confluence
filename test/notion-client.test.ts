@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { LogLevel } from "@notionhq/client";
-import { quietTypeProbeLogger, retryTransient } from "../src/notion/client.js";
+import { APIErrorCode, APIResponseError, LogLevel, RequestTimeoutError, UnknownHTTPResponseError } from "@notionhq/client";
+import { isTransientNotionError, quietTypeProbeLogger, retryAfterMs, retryTransient } from "../src/notion/client.js";
 
 describe("quietTypeProbeLogger", () => {
   it("drops the expected 'is a database, not a page' probe failure", () => {
@@ -44,7 +44,7 @@ describe("retryTransient", () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it("leaves other statuses to the SDK", async () => {
+  it("leaves other statuses to the SDK, and 500 and 503 for GET (the SDK retries those)", async () => {
     for (const status of [400, 404, 429, 500, 503]) {
       const inner = vi.fn<typeof fetch>().mockResolvedValue(res(status));
       expect((await retryTransient(inner, opts)("https://api.example.com/v1/pages")).status).toBe(status);
@@ -52,11 +52,69 @@ describe("retryTransient", () => {
     }
   });
 
-  it("does not retry a request the SDK has aborted", async () => {
+  it("retries 500 and 503 for POST, which the SDK does not", async () => {
+    for (const status of [500, 503]) {
+      const inner = vi.fn<typeof fetch>().mockResolvedValueOnce(res(status)).mockResolvedValueOnce(res(200));
+      const r = await retryTransient(inner, opts)("https://api.example.com/v1/data_sources/x/query", { method: "POST", body: "{}" });
+      expect(r.status).toBe(200);
+      expect(inner).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("cuts off an attempt that hangs and tries again", async () => {
+    let calls = 0;
+    const inner: typeof fetch = (_input, init) => {
+      calls++;
+      if (calls > 1) return Promise.resolve(res(200));
+      return new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    };
+    const r = await retryTransient(inner, { ...opts, attemptTimeoutMs: 20 })("https://api.example.com/v1/pages");
+    expect(r.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it("reports retries through onRetry", async () => {
+    const onRetry = vi.fn();
+    const inner = vi.fn<typeof fetch>().mockResolvedValueOnce(res(502)).mockResolvedValueOnce(res(200));
+    await retryTransient(inner, { minTimeout: 1, onRetry })("https://api.example.com/v1/comments");
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry.mock.calls[0]![0]).toMatch(/GET failed \(transient HTTP 502\)/);
+  });
+
+  it("stops when the caller aborts", async () => {
     const ctrl = new AbortController();
     ctrl.abort();
     const inner = vi.fn<typeof fetch>().mockRejectedValue(new DOMException("aborted", "AbortError"));
     await expect(retryTransient(inner, opts)("https://api.example.com/v1/pages", { signal: ctrl.signal })).rejects.toThrow();
-    expect(inner).toHaveBeenCalledTimes(1);
+    expect(inner.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("retryAfterMs", () => {
+  const withHeader = (v: string) => new Response(null, { status: 503, headers: { "retry-after": v } });
+  it("reads delta-seconds and HTTP dates", () => {
+    expect(retryAfterMs(withHeader("3"))).toBe(3000);
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    expect(retryAfterMs(withHeader("Thu, 01 Jan 2026 00:00:05 GMT"), now)).toBe(5000);
+    expect(retryAfterMs(new Response(null, { status: 503 }))).toBeUndefined();
+    expect(retryAfterMs(withHeader("soon"))).toBeUndefined();
+  });
+});
+
+describe("isTransientNotionError", () => {
+  const apiError = (code: string, status: number) =>
+    new APIResponseError({ code: code as never, message: code, headers: {} as never, status, rawBodyText: "{}" } as never);
+  it("is true for server errors, rate limits, timeouts and non-API failures", () => {
+    expect(isTransientNotionError(apiError(APIErrorCode.ServiceUnavailable, 503))).toBe(true);
+    expect(isTransientNotionError(apiError(APIErrorCode.RateLimited, 429))).toBe(true);
+    expect(isTransientNotionError(new UnknownHTTPResponseError({ status: 502, headers: {} as never, rawBodyText: "<html>" } as never))).toBe(true);
+    expect(isTransientNotionError(new RequestTimeoutError())).toBe(true);
+    expect(isTransientNotionError(new TypeError("fetch failed"))).toBe(true);
+  });
+  it("is false for client errors that would fail again", () => {
+    expect(isTransientNotionError(apiError(APIErrorCode.ObjectNotFound, 404))).toBe(false);
+    expect(isTransientNotionError(apiError(APIErrorCode.ValidationError, 400))).toBe(false);
+    expect(isTransientNotionError(apiError(APIErrorCode.RestrictedResource, 403))).toBe(false);
+    expect(isTransientNotionError(new UnknownHTTPResponseError({ status: 418, headers: {} as never, rawBodyText: "" } as never))).toBe(false);
   });
 });

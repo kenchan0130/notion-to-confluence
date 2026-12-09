@@ -196,6 +196,24 @@ describe("export --update", () => {
     expect(JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"))).toEqual([]);
   });
 
+  it("skips the comments of a block that cannot have them, keeping the page", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const B = id(21);
+    w.blocks.set(C, [{ object: "block", id: B, type: "paragraph", has_children: false, paragraph: { rich_text: [] } }]);
+    const notion = fakeNotion(w, []) as unknown as { comments: { list: (a: { block_id: string }) => Promise<unknown> } };
+    const ok = notion.comments.list;
+    notion.comments.list = async (a) => {
+      if (a.block_id === B) throw notFound();
+      return ok(a);
+    };
+    const logs: string[] = [];
+    await new NotionExporter(notion as unknown as Client, { outDir, log: (m) => logs.push(m) }).run([P]);
+    expect(JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"))).toEqual([]);
+    expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${C}.json`);
+    expect(logs.some((m) => m.startsWith(`skipped comments of ${B}`))).toBe(true);
+  });
+
   it("exports a page without comments when the integration may not read them", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
     const w = world();

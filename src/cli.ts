@@ -143,6 +143,7 @@ program
       token: await setting(SETTINGS.notionToken),
       apiVersion: config.notion.apiVersion,
       requestsPerSecond: config.notion.requestsPerSecond,
+      log,
     });
     await new NotionExporter(notion, { outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
     log("export done");

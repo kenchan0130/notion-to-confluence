@@ -12,6 +12,7 @@ import type {
 } from "./model.js";
 import { plainText } from "./model.js";
 import { normalizeNotionId } from "./ids.js";
+import { isTransientNotionError } from "./client.js";
 import {
   childRefs,
   isUnchanged,
@@ -375,10 +376,16 @@ export class NotionExporter {
         this.log(`could not read comments (check the integration's read-comments capability): ${blockId}: ${String(e)}`);
         return comments;
       }
-      // Anything else (a gateway error after the retries, say) fails the page, so that it is
-      // listed in export-failures.json and fetched again by the next run instead of being
+      // A transient error (a gateway error after the retries, say) fails the page, so that it
+      // is listed in export-failures.json and fetched again by the next run instead of being
       // saved without its comments.
-      throw new Error(`could not read comments of ${blockId}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      if (isTransientNotionError(e)) {
+        throw new Error(`could not read comments of ${blockId}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      }
+      // Anything else (a block deleted meanwhile, a block type without comments) would fail the
+      // same way on every run: keep the page and skip this block's comments.
+      this.log(`skipped comments of ${blockId}: ${String(e)}`);
+      return comments;
     }
     return comments;
   }
