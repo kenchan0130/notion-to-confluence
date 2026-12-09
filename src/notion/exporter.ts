@@ -370,7 +370,15 @@ export class NotionExporter {
         });
       }
     } catch (e) {
-      this.log(`could not read comments (check the integration\'s read-comments capability): ${blockId}: ${String(e)}`);
+      // Without the read-comments capability Notion answers 403: export the page without them.
+      if (e instanceof APIResponseError && e.code === "restricted_resource") {
+        this.log(`could not read comments (check the integration's read-comments capability): ${blockId}: ${String(e)}`);
+        return comments;
+      }
+      // Anything else (a gateway error after the retries, say) fails the page, so that it is
+      // listed in export-failures.json and fetched again by the next run instead of being
+      // saved without its comments.
+      throw new Error(`could not read comments of ${blockId}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }
     return comments;
   }
