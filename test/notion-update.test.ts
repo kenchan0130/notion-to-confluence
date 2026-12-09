@@ -173,6 +173,60 @@ describe("export --update", () => {
     expect(child.comments).toMatchObject([{ id: "cm-1", blockId: B, blockExcerpt: "Hello block" }]);
   });
 
+  it("fails a page whose comments cannot be read, so --resume fetches it again", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const notion = fakeNotion(w, []) as unknown as { comments: { list: (a: { block_id: string }) => Promise<unknown> } };
+    const ok = notion.comments.list;
+    notion.comments.list = async (a) => {
+      if (a.block_id === C) throw new Error("Request to Notion API failed with status: 502");
+      return ok(a);
+    };
+    const prevExitCode = process.exitCode;
+    await new NotionExporter(notion as unknown as Client, { outDir, log: () => {} }).run([P]);
+    process.exitCode = prevExitCode;
+    const failures = JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"));
+    expect(failures).toMatchObject([{ id: C, kind: "page" }]);
+    expect(await readdir(join(outDir, "notion", "pages"))).not.toContain(`${C}.json`);
+
+    notion.comments.list = ok;
+    const fetched: string[] = [];
+    await new NotionExporter(fakeNotion(w, fetched), { outDir, resume: true, log: () => {} }).run([P]);
+    expect(fetched).toEqual([C]);
+    expect(JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"))).toEqual([]);
+  });
+
+  it("skips the comments of a block that cannot have them, keeping the page", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const B = id(21);
+    w.blocks.set(C, [{ object: "block", id: B, type: "paragraph", has_children: false, paragraph: { rich_text: [] } }]);
+    const notion = fakeNotion(w, []) as unknown as { comments: { list: (a: { block_id: string }) => Promise<unknown> } };
+    const ok = notion.comments.list;
+    notion.comments.list = async (a) => {
+      if (a.block_id === B) throw notFound();
+      return ok(a);
+    };
+    const logs: string[] = [];
+    await new NotionExporter(notion as unknown as Client, { outDir, log: (m) => logs.push(m) }).run([P]);
+    expect(JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"))).toEqual([]);
+    expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${C}.json`);
+    expect(logs.some((m) => m.startsWith(`skipped comments of ${B}`))).toBe(true);
+  });
+
+  it("exports a page without comments when the integration may not read them", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const notion = fakeNotion(w, []) as unknown as { comments: { list: () => Promise<unknown> } };
+    notion.comments.list = async () => {
+      throw new APIResponseError({ code: "restricted_resource" as never, message: "no capability", headers: {} as never, status: 403, rawBodyText: "{}" } as never);
+    };
+    const logs: string[] = [];
+    await new NotionExporter(notion as unknown as Client, { outDir, log: (m) => logs.push(m) }).run([P]);
+    expect(JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"))).toEqual([]);
+    expect(logs.some((m) => m.includes("read-comments capability"))).toBe(true);
+  });
+
   it("applies the row cap to a database the previous export did not have", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
     const w = world();

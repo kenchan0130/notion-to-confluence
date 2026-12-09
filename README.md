@@ -341,6 +341,8 @@ See `n2c.config.example.json`. Main keys:
 
 Every command can be stopped (Ctrl+C, a crash, a closed terminal) and run again. An object that fails (an API error, a timeout) does not stop the others: `export` lists it in `out/notion/export-failures.json` and `import` in `out/import-report.json`, both exit with code 1, and running the same command again (`export --resume` for an export) retries just those.
 
+Before an object counts as failed, `export` retries what may pass on a second try, with back-off (or the server's `Retry-After`): gateway errors from the proxy in front of the Notion API (502, 504, Cloudflare 520–524), 500 and 503 on POST requests such as data source queries, attempts that take longer than 60 seconds, and dropped connections. The Notion SDK itself retries 429 and 529, and 500 and 503 on GET. A page whose comments hit such an error fails as a whole, so it is fetched again instead of being kept without its comments; comments that fail for other reasons (a missing read-comments capability, a block deleted during the export) are skipped and logged.
+
 | Command | After an interruption |
 |---|---|
 | `export` | Run `export --resume`: it skips what was written and walks on from it. A plain `export` says so and starts over. Files are written atomically, so none is left half-written. |

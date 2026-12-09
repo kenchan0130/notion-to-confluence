@@ -1,24 +1,143 @@
-import { Client, type Logger } from "@notionhq/client";
+import { setTimeout as sleep } from "node:timers/promises";
+import { APIErrorCode, Client, type Logger, RequestTimeoutError, UnknownHTTPResponseError, isNotionClientError } from "@notionhq/client";
+import pRetry from "p-retry";
 import { AdaptiveRate } from "../util/adaptive-rate.js";
+
+/** Time allowed for one HTTP attempt; a slow attempt is cut off and retried. */
+const ATTEMPT_TIMEOUT_MS = 60_000;
+/** Time `retryTransient` may spend on one request, attempts and back-off included. */
+const RETRY_BUDGET_MS = 4 * 60_000;
+/**
+ * The SDK's timeout for one request. Its timer does not abort the fetch, it only stops waiting,
+ * so it must outlast the whole retry budget, or it would leave retries running for no one.
+ */
+// The budget is checked before each retry, so the last back-off (at most 30 s) and attempt can run past it.
+const SDK_TIMEOUT_MS = RETRY_BUDGET_MS + 30_000 + ATTEMPT_TIMEOUT_MS + 30_000;
 
 /**
  * Notion client with a global, adaptive request pace (~3 req/s is Notion's average
- * limit). 429 / Retry-After handling is done by the SDK's built-in retry.
+ * limit). 429 / Retry-After handling is done by the SDK's built-in retry; gateway errors,
+ * timeouts and dropped connections, which the SDK does not retry, by `retryTransient`.
  */
 export function createNotionClient(opts: {
   token: string;
   apiVersion: string;
   requestsPerSecond: number;
+  log?: (message: string) => void;
 }): Client {
   // Notion allows about 3 requests per second on average; slow down further on 429.
-  const throttledFetch = new AdaptiveRate(opts.requestsPerSecond).wrap(fetch);
+  // Each retry takes a slot of its own, so retries count against the pace.
+  const throttledFetch = retryTransient(new AdaptiveRate(opts.requestsPerSecond).wrap(fetch), {
+    ...(opts.log ? { onRetry: (m: string) => opts.log!(`notion: ${m}`) } : {}),
+  });
   return new Client({
     auth: opts.token,
     notionVersion: opts.apiVersion,
     fetch: throttledFetch,
+    timeoutMs: SDK_TIMEOUT_MS,
     retry: { maxRetries: 8 },
     logger: quietTypeProbeLogger((level, message, extraInfo) => console.error(`@notionhq/client ${level}: ${message}`, extraInfo)),
   });
+}
+
+/**
+ * Statuses from the proxy in front of the Notion API (502 and 504, and Cloudflare's 520–524)
+ * that say nothing about the request itself. The SDK retries only 429 and 529 for every method,
+ * and 500 and 503 for GET and DELETE; it gives up on these at once (observed: an HTML 502 from
+ * Notion's edge proxy).
+ */
+const GATEWAY_STATUSES = new Set([502, 504, 520, 521, 522, 523, 524]);
+/** Retried by the SDK for GET and DELETE only; reads such as data source queries are POST. */
+const SERVER_STATUSES = new Set([500, 503]);
+
+function isTransientStatus(status: number, method: string): boolean {
+  if (GATEWAY_STATUSES.has(status)) return true;
+  return SERVER_STATUSES.has(status) && method !== "GET" && method !== "DELETE";
+}
+
+class TransientStatusError extends Error {
+  constructor(readonly response: Response) {
+    super(`transient HTTP ${response.status}`);
+  }
+}
+
+/** Retry-After in milliseconds (delta-seconds or an HTTP date), if the response has one. */
+export function retryAfterMs(res: Response, now = Date.now()): number | undefined {
+  const v = res.headers.get("retry-after");
+  if (!v) return undefined;
+  if (/^\d+$/.test(v.trim())) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+/**
+ * A fetch that retries transient gateway statuses, attempt timeouts and network errors with
+ * exponential back-off (or the server's Retry-After). The export only reads, so retrying every
+ * method is safe. When the retries run out, the last response is returned so the SDK reports it
+ * as usual.
+ */
+export function retryTransient(
+  fetchFn: typeof fetch,
+  opts: { retries?: number; minTimeout?: number; attemptTimeoutMs?: number; budgetMs?: number; onRetry?: (message: string) => void } = {},
+): typeof fetch {
+  const onRetry = opts.onRetry ?? ((m: string) => console.error(`notion: ${m}`));
+  const maxTimeout = 30_000;
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const outer = init?.signal ?? undefined;
+    try {
+      return await pRetry(
+        async () => {
+          const timeout = AbortSignal.timeout(opts.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS);
+          const signal = outer ? AbortSignal.any([outer, timeout]) : timeout;
+          const res = await fetchFn(input, { ...init, signal });
+          if (isTransientStatus(res.status, method)) throw new TransientStatusError(res);
+          return res;
+        },
+        {
+          retries: opts.retries ?? 5,
+          minTimeout: opts.minTimeout ?? 1000,
+          maxTimeout,
+          maxRetryTime: opts.budgetMs ?? RETRY_BUDGET_MS,
+          // Stops the back-off too when the caller aborts.
+          ...(outer ? { signal: outer } : {}),
+          // Called only while a retry can still follow (retries and time left, a retriable error).
+          shouldRetry: async ({ error, attemptNumber, retryDelay }) => {
+            if (outer?.aborted) return false;
+            const advised = error instanceof TransientStatusError ? retryAfterMs(error.response) : undefined;
+            // p-retry waits retryDelay after this; top it up to what the server asked for.
+            const extra = advised === undefined ? 0 : Math.max(0, Math.min(advised, maxTimeout) - retryDelay);
+            onRetry(`${method} failed (${error.message}); retrying in ${Math.round((retryDelay + extra) / 1000)}s (attempt ${attemptNumber + 1})`);
+            if (extra) await sleep(extra, undefined, outer ? { signal: outer } : {});
+            return true;
+          },
+        },
+      );
+    } catch (e) {
+      if (e instanceof TransientStatusError) return e.response;
+      throw e;
+    }
+  }) as typeof fetch;
+}
+
+const TRANSIENT_API_CODES = new Set<string>([
+  APIErrorCode.RateLimited,
+  APIErrorCode.InternalServerError,
+  APIErrorCode.ServiceOverload,
+  APIErrorCode.ServiceUnavailable,
+  APIErrorCode.GatewayTimeout,
+]);
+
+/**
+ * Whether a failed Notion call may succeed when made again: server and gateway errors,
+ * rate limits, timeouts, and anything that is not a Notion API answer (a dropped connection).
+ * Client errors (not found, validation, permissions) are not: they fail the same way next time.
+ */
+export function isTransientNotionError(e: unknown): boolean {
+  if (!isNotionClientError(e)) return true;
+  if (RequestTimeoutError.isRequestTimeoutError(e)) return true;
+  if (UnknownHTTPResponseError.isUnknownHTTPResponseError(e)) return e.status >= 500 || e.status === 429;
+  return TRANSIENT_API_CODES.has(e.code);
 }
 
 /**
