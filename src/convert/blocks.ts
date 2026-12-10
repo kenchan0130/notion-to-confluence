@@ -11,6 +11,7 @@ import {
   nodeText,
   paragraph,
   text,
+  webUrl,
 } from "./adf.js";
 import type { ConvertContext } from "./context.js";
 import { mapLanguage } from "./languages.js";
@@ -227,30 +228,6 @@ type TaskEntry = { kind: "item"; depth: number; node: AdfNode } | { kind: "block
 
 
 /**
- * A bookmark, embed or link preview as a card. Confluence rejects the whole page for a card
- * without a valid http(s) URL ("Error converting ADF to storage format"), which Notion leaves on
- * an embed or bookmark nobody filled in: such a block keeps only its caption, and any other URL
- * becomes plain text.
- */
-function linkCardNodes(b: ExportedBlock, ctx: ConvertContext): AdfNode[] {
-  const p = (b as unknown as Record<string, Record<string, unknown>>)[b.type] ?? {};
-  const url = String(p.url ?? "").trim();
-  const caption = convertRichText(p.caption as RichText[] | undefined, ctx);
-  if (isWebUrl(url)) return [{ type: "blockCard", attrs: { url } }];
-  if (!url) return caption.length ? [{ type: "paragraph", content: caption }] : [];
-  return [{ type: "paragraph", content: [{ type: "text", text: url }, ...(caption.length ? [{ type: "text", text: " " }, ...caption] : [])] }];
-}
-
-function isWebUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    return (u.protocol === "https:" || u.protocol === "http:") && !!u.host;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * to_do blocks as taskLists. A taskItem holds inline content only and a taskList holds only
  * taskItems and taskLists, so the children of a to-do are placed as follows, keeping their
  * order: nested to-dos become a nested taskList; text without children, files and bookmarks
@@ -357,7 +334,12 @@ function inlineForm(b: ExportedBlock, ctx: ConvertContext, marker = ""): AdfNode
     const hit = ctx.resolvePage(b.id);
     return hit ? [{ type: "inlineCard", attrs: { url: hit.url } }] : undefined;
   }
-  if ((b.type === "bookmark" || b.type === "link_preview" || b.type === "embed") && isWebUrl(String(p.url ?? "").trim())) return [{ type: "inlineCard", attrs: { url: String(p.url).trim() } }];
+  if (b.type === "bookmark" || b.type === "link_preview" || b.type === "embed") {
+    // Caption-less here (see above). An empty one adds nothing; a non-web URL stays as text.
+    const raw = String(p.url ?? "").trim();
+    const url = webUrl(raw);
+    return url ? [{ type: "inlineCard", attrs: { url } }] : raw ? [text(raw)] : [];
+  }
   if ((b.type === "file" || b.type === "pdf" || b.type === "audio" || b.type === "video") && p.type !== "external") {
     const m = ctx.resolveMedia(b);
     if (m) return [{ type: "mediaInline", attrs: { type: "file", id: m.fileId, collection: m.collection } }];
@@ -454,12 +436,30 @@ function columnsNode(b: ExportedBlock, ctx: ConvertContext, container: Container
   ];
 }
 
+/**
+ * A bookmark, embed or link preview as a card, its caption after it. A block without a web URL
+ * (Notion leaves an embed or bookmark nobody filled in empty) cannot be a card: an empty one
+ * keeps only its caption, and any other URL is shown as text.
+ */
+function linkCardNodes(b: ExportedBlock, ctx: ConvertContext): AdfNode[] {
+  const p = payload(b);
+  const raw = String(p.url ?? "").trim();
+  const url = webUrl(raw);
+  const caption = convertRichText(p.caption as RichText[] | undefined, ctx);
+  const captionNodes = caption.length ? [paragraph(caption)] : [];
+  if (url) return [{ type: "blockCard", attrs: { url } }, ...captionNodes];
+  if (!raw) return captionNodes;
+  return [paragraph([text(raw), ...(caption.length ? [text(" "), ...caption] : [])])];
+}
+
 function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
   const p = payload(b) as Payload & { type?: string; external?: { url: string }; name?: string };
-  if (p.type === "external" && p.external?.url && isWebUrl(p.external.url)) {
-    return b.type === "video"
-      ? { type: "embedCard", attrs: { url: p.external.url, layout: "center" } }
-      : { type: "blockCard", attrs: { url: p.external.url } };
+  if (p.type === "external") {
+    const raw = String(p.external?.url ?? "").trim();
+    const url = webUrl(raw);
+    if (url) return b.type === "video" ? { type: "embedCard", attrs: { url, layout: "center" } } : { type: "blockCard", attrs: { url } };
+    // Not a web URL: no card can show it, so keep it as text rather than lose it.
+    if (raw) return paragraph([text(raw)]);
   }
   const m = ctx.resolveMedia(b);
   if (!m) {

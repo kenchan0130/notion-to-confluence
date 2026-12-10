@@ -110,3 +110,19 @@ export function inlineContent(n: AdfNode): AdfNode[] {
   }
   return out;
 }
+
+/**
+ * The URL as Confluence takes it for a card: an http(s) URL with a host, normalised (trimmed,
+ * encoded). Anything else, an empty URL included, is undefined: Confluence refuses a whole page
+ * for a card without one ("Error converting ADF to storage format").
+ */
+export function webUrl(raw: unknown): string | undefined {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return undefined;
+  try {
+    const u = new URL(s);
+    return (u.protocol === "https:" || u.protocol === "http:") && u.host ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
