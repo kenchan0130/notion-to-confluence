@@ -420,40 +420,46 @@ const aiOverlayPages = new WeakSet<Page>();
 async function hideAiOverlays(page: Page) {
   if (!aiOverlayPages.has(page)) {
     aiOverlayPages.add(page);
-    await page.addInitScript(installAiOverlayHider, AI_OVERLAY);
+    await page.addInitScript(AI_OVERLAY_SCRIPT);
   }
   // Documents that exist already did not run the init script.
   for (const frame of page.frames()) {
-    await frame.evaluate(installAiOverlayHider, AI_OVERLAY).catch((e: unknown) => {
+    await frame.evaluate(AI_OVERLAY_SCRIPT).catch((e: unknown) => {
       // A frame that navigated or went away meanwhile gets the init script instead.
       if (!/Execution context was destroyed|Frame was detached|Target (page, context or browser )?(has been )?closed/i.test(String(e))) throw e;
     });
   }
 }
 
-/** Runs in the browser: hides matching portals on every DOM change, once per document. */
-export function installAiOverlayHider({ portals, text, keep }: { portals: string; text: string; keep: string }) {
-  const w = window as unknown as { __n2cAiOverlays?: boolean };
-  if (w.__n2cAiOverlays) return;
-  w.__n2cAiOverlays = true;
-  const mark = "data-n2c-hidden";
-  const sweep = () => {
-    for (const el of document.querySelectorAll<HTMLElement>(portals)) {
-      const ai = !!el.textContent?.includes(text) && !el.querySelector(keep);
+/**
+ * Runs in the browser: hides matching portals on every DOM change, once per document. Plain
+ * JavaScript in a string, not a function: tsx (esbuild keepNames) wraps named functions in
+ * `__name(...)`, which does not exist in the page ("ReferenceError: __name is not defined").
+ */
+export const AI_OVERLAY_SCRIPT = `(function (cfg) {
+  if (window.__n2cAiOverlays) return;
+  window.__n2cAiOverlays = true;
+  var mark = "data-n2c-hidden";
+  function sweep() {
+    var els = document.querySelectorAll(cfg.portals);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var ai = (el.textContent || "").indexOf(cfg.text) >= 0 && !el.querySelector(cfg.keep);
       if (ai && !el.hasAttribute(mark)) {
         el.setAttribute(mark, el.style.display);
         el.style.display = "none";
       } else if (!ai && el.hasAttribute(mark)) {
         // Reused for something the automation needs: show it again.
-        el.style.display = el.getAttribute(mark) ?? "";
+        el.style.display = el.getAttribute(mark) || "";
         el.removeAttribute(mark);
       }
     }
-  };
-  const start = () => {
+  }
+  function start() {
     sweep();
     new MutationObserver(sweep).observe(document.body, { childList: true, subtree: true });
-  };
+  }
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start, { once: true });
-}
+})(${JSON.stringify(AI_OVERLAY)});
+`;
