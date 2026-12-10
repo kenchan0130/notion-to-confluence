@@ -375,6 +375,7 @@ Two gaps remain: a footer comment posted just before the stop, and not recorded 
 - **Linked database views do not keep their own filters, sorts or layout.** They show the source database as it is migrated. The export tells views apart by the parent of their data source; links and mentions of a view lead to the source database. An export made before this (data sources without their owner) must be refreshed with `export --update` (`--resume` keeps the old files) before `import`, which otherwise refuses to run (`plan` and `verify` warn).
 - Equation blocks become LaTeX code blocks.
 - Layouts with 4 or more columns are stacked vertically.
+- **Some nesting has no ADF equivalent.** Text, files and links under a to-do are added to the to-do item; other blocks under a to-do split the to-do list around them (order kept, indentation lost). Files and link cards inside list items are shown inline. Toggles inside lists, callouts, quotes or other nested toggles, and nested toggles holding tables or toggles, are shown unfolded (a bold title, then their content). Headings, callouts and quotes inside list items become paragraphs. `plan` lists each case as `degraded-nesting`.
 - Notion's edit history is not migrated.
 
 ## Development

@@ -73,7 +73,7 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       const heading: AdfNode = { type: "heading", attrs: { level }, content: inline(b, ctx) };
       if (p.is_toggleable && b._children?.length) {
         // Toggle heading -> expand titled with the heading text.
-        return [expandNode(plainText(p.rich_text), b, ctx, container)];
+        return expandNode(plainText(p.rich_text), b, ctx, container);
       }
       return [heading];
     }
@@ -82,7 +82,7 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
     case "callout":
       return [calloutNode(b, ctx)];
     case "toggle":
-      return [expandNode(plainText(p.rich_text), b, ctx, container)];
+      return expandNode(plainText(p.rich_text), b, ctx, container);
     case "divider":
       return [{ type: "rule" }];
     case "code":
@@ -177,42 +177,132 @@ function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string; sou
 }
 
 function convertList(type: string, items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
-  if (type === "to_do") {
-    const after: AdfNode[] = [];
-    const list = taskList(items, ctx, after);
-    return [list, ...after];
-  }
+  if (type === "to_do") return taskLists(items, ctx, container);
   const listItems = items.map((it): AdfNode => {
     const first = paragraph(inline(it, ctx));
     return { type: "listItem", content: [first, ...children(it, ctx, "listItem")] };
   });
-  void container;
   return [{ type: type === "bulleted_list_item" ? "bulletList" : "orderedList", content: listItems }];
 }
 
 let localIdCounter = 0;
 const localId = () => `n2c-${++localIdCounter}`;
 
-/** taskItem holds inline content only; nested to_dos become nested taskLists. */
-function taskList(items: ExportedBlock[], ctx: ConvertContext, after: AdfNode[]): AdfNode {
-  const content: AdfNode[] = [];
-  for (const it of items) {
-    const p = payload(it);
-    content.push({
-      type: "taskItem",
-      attrs: { localId: localId(), state: p.checked ? "DONE" : "TODO" },
-      content: inline(it, ctx),
-    });
-    const kids = it._children ?? [];
-    const todos = kids.filter((k) => k.type === "to_do");
-    const others = kids.filter((k) => k.type !== "to_do");
-    if (todos.length) content.push(taskList(todos, ctx, after));
-    if (others.length) {
-      ctx.warn({ blockId: it.id, kind: "degraded-nesting", message: "moved blocks nested under a to-do item after the list" });
-      after.push(...convertBlocks(others, ctx, "doc"));
+type TaskEntry = { kind: "item"; depth: number; node: AdfNode } | { kind: "blocks"; nodes: AdfNode[] };
+
+/**
+ * to_do blocks as taskLists. A taskItem holds inline content only and a taskList holds only
+ * taskItems and taskLists, so the children of a to-do are placed as follows, keeping their
+ * order: nested to-dos become a nested taskList; text without children, files and bookmarks
+ * that come first are added to the item itself (after a line break); any other block ends the
+ * taskList, follows it, and the next to-dos start a new taskList at the same depth.
+ */
+function taskLists(items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
+  const entries: TaskEntry[] = [];
+  const walk = (todos: ExportedBlock[], depth: number) => {
+    for (const it of todos) {
+      const p = payload(it);
+      const content = inline(it, ctx);
+      entries.push({ kind: "item", depth, node: { type: "taskItem", attrs: { localId: localId(), state: p.checked ? "DONE" : "TODO" }, content } });
+      const kids = it._children ?? [];
+      let folding = true;
+      for (let i = 0; i < kids.length; ) {
+        const k = kids[i]!;
+        if (k.type === "to_do") {
+          const run: ExportedBlock[] = [];
+          while (i < kids.length && kids[i]!.type === "to_do") run.push(kids[i++]!);
+          walk(run, depth + 1);
+          folding = false;
+          continue;
+        }
+        const listMarker = k.type === "bulleted_list_item" ? "• " : k.type === "numbered_list_item" ? `${numberIn(kids, i)}. ` : "";
+        const folded = folding ? inlineForm(k, ctx, listMarker) : undefined;
+        if (folded) {
+          // An empty paragraph adds nothing (not even a line break).
+          if (folded.length) content.push(...(content.length ? [{ type: "hardBreak" }] : []), ...folded);
+          i++;
+          continue;
+        }
+        folding = false;
+        const run: ExportedBlock[] = [];
+        while (i < kids.length && kids[i]!.type !== "to_do") run.push(kids[i++]!);
+        ctx.warn({ blockId: it.id, kind: "degraded-nesting", message: "to-do list split around blocks nested under a to-do item (their indentation is lost)" });
+        entries.push({ kind: "blocks", nodes: convertBlocks(run, ctx, container) });
+      }
+    }
+  };
+  walk(items, 0);
+
+  const nest = (run: Array<{ depth: number; node: AdfNode }>, base: number): AdfNode[] => {
+    const out: AdfNode[] = [];
+    for (let i = 0; i < run.length; ) {
+      if (run[i]!.depth <= base) {
+        out.push(run[i++]!.node);
+        continue;
+      }
+      const start = i;
+      while (i < run.length && run[i]!.depth > base) i++;
+      out.push({ type: "taskList", attrs: { localId: localId() }, content: nest(run.slice(start, i), base + 1) });
+    }
+    return out;
+  };
+  const out: AdfNode[] = [];
+  let run: Array<{ depth: number; node: AdfNode }> = [];
+  const flush = () => {
+    if (run.length) out.push({ type: "taskList", attrs: { localId: localId() }, content: nest(run, 0) });
+    run = [];
+  };
+  for (const e of entries) {
+    if (e.kind === "item") run.push(e);
+    else {
+      flush();
+      out.push(...e.nodes);
     }
   }
-  return { type: "taskList", attrs: { localId: localId() }, content };
+  flush();
+  return out;
+}
+
+/** 1-based position of a numbered list item among the numbered items right before it. */
+function numberIn(siblings: ExportedBlock[], i: number): number {
+  let n = 1;
+  while (i - n >= 0 && siblings[i - n]!.type === "numbered_list_item") n++;
+  return n;
+}
+
+/**
+ * Inline nodes standing for a block, for places that take inline content only (a to-do item):
+ * text without children, list items (as marked lines; `marker` is the line's prefix), a child
+ * page, a non-image file, a bookmark or link. Undefined for anything else.
+ */
+function inlineForm(b: ExportedBlock, ctx: ConvertContext, marker = ""): AdfNode[] | undefined {
+  const p = payload(b) as Payload & { url?: string; type?: string; external?: { url: string } };
+  // List items: one line each, marked and indented ("• a", "  • a1"), sub-items included.
+  if (b.type === "bulleted_list_item" || b.type === "numbered_list_item") {
+    const lines: AdfNode[] = [text(marker), ...inline(b, ctx)];
+    const kids = b._children ?? [];
+    for (const [i, k] of kids.entries()) {
+      const sub = k.type === "bulleted_list_item" || k.type === "numbered_list_item" ? `${"\u00a0".repeat(marker.length)}${k.type === "bulleted_list_item" ? "• " : `${numberIn(kids, i)}. `}` : undefined;
+      const folded = sub ? inlineForm(k, ctx, sub) : undefined;
+      if (!folded) return undefined;
+      lines.push({ type: "hardBreak" }, ...folded);
+    }
+    return lines;
+  }
+  if (b._children?.length) return undefined;
+  if (b.type === "paragraph") return inline(b, ctx);
+  // A caption has no place in an inline node: keep such blocks as blocks.
+  if ((p.caption as RichText[] | undefined)?.length) return undefined;
+  if (b.type === "child_page") {
+    const hit = ctx.resolvePage(b.id);
+    return hit ? [{ type: "inlineCard", attrs: { url: hit.url } }] : undefined;
+  }
+  if ((b.type === "bookmark" || b.type === "link_preview" || b.type === "embed") && p.url) return [{ type: "inlineCard", attrs: { url: String(p.url) } }];
+  if ((b.type === "file" || b.type === "pdf" || b.type === "audio" || b.type === "video") && p.type !== "external") {
+    const m = ctx.resolveMedia(b);
+    if (m) return [{ type: "mediaInline", attrs: { type: "file", id: m.fileId, collection: m.collection } }];
+  }
+  return undefined;
 }
 
 function codeNode(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode {
@@ -251,11 +341,23 @@ function calloutNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
   return { type: "panel", attrs, content: [paragraph(inline(b, ctx)), ...children(b, ctx, "panel")] };
 }
 
-function expandNode(title: string, b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode {
+/** Blocks that cannot go into a nestedExpand (table, toggles, link cards). */
+const NOT_IN_NESTED_EXPAND = new Set(["table", "toggle", "bookmark", "embed", "link_preview"]);
+
+function expandNode(title: string, b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
   const nested = container !== "doc" && container !== "layoutColumn";
   const type = nested ? "nestedExpand" : "expand";
+  // A nestedExpand fits only in an expand or a table cell, and cannot hold tables, toggles or
+  // link cards. Rather than lose them, drop the folding: a bold title, then the body in place.
+  const kids = b._children ?? [];
+  const tooDeep = nested && !(container === "expand" || container === "tableCell");
+  const misfit = nested && kids.some((k) => NOT_IN_NESTED_EXPAND.has(k.type) || (k.type.startsWith("heading_") && !!payload(k).is_toggleable));
+  if (tooDeep || misfit) {
+    ctx.warn({ blockId: b.id, kind: "degraded-nesting", message: `toggle "${title}" inside ${container} shown unfolded (a bold title and its content)` });
+    return [paragraph(title ? [text(title, [{ type: "strong" }])] : []), ...children(b, ctx, container)];
+  }
   const body = children(b, ctx, type);
-  return { type, attrs: { title }, content: body.length ? body : [paragraph()] };
+  return [{ type, attrs: { title }, content: body.length ? body : [paragraph()] }];
 }
 
 function tableNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
@@ -334,6 +436,15 @@ function fitInto(nodes: AdfNode[], container: Container, ctx: ConvertContext, re
     }
     if (n.type === "extension" && n.attrs?.extensionKey === "code" && recheck) {
       out.push({ type: "codeBlock", attrs: { language: "text" }, content: [text(String(n.attrs.text ?? ""))] });
+      continue;
+    }
+    // Files and link cards have inline forms that fit wherever a paragraph does.
+    if (n.type === "mediaGroup") {
+      out.push(paragraph((n.content ?? []).map((m) => ({ type: "mediaInline", attrs: { type: "file", id: m.attrs?.id, collection: m.attrs?.collection } }))));
+      continue;
+    }
+    if ((n.type === "blockCard" || n.type === "embedCard") && n.attrs?.url) {
+      out.push(paragraph([{ type: "inlineCard", attrs: { url: n.attrs.url } }]));
       continue;
     }
     ctx.warn({ kind: "degraded-nesting", message: `${n.type} is not allowed inside ${container}; converted to text` });
