@@ -30,8 +30,11 @@ export interface ConvertContext {
    * database it shows, with the view's own `isInline`.
    */
   resolveDatabase(notionId: string): { url: string; isInline: boolean; title?: string } | undefined;
-  /** True for a linked database view whose source database is not migrated. */
-  isUnmigratedLinkedView?(notionId: string): boolean;
+  /**
+   * For a linked database view: its Notion URL, and the Notion URL of the database it shows
+   * when known. Used to tell readers what was there and how to reach it.
+   */
+  linkedView?(notionId: string): { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean } | undefined;
   /** Downloaded file -> uploaded attachment. */
   resolveMedia(block: ExportedBlock): ResolvedMedia | undefined;
   warn(w: Omit<ConvertWarning, "pageId">): void;

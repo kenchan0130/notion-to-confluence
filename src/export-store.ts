@@ -91,6 +91,20 @@ export class ExportStore {
   }
 
   /**
+   * Notion URLs of a linked view and of the database it shows (when known), for notes in pages.
+   * `sourceExported`: that database is in the export, so it is being migrated.
+   */
+  linkedViewLinks(id: string): { notionUrl: string; sourceNotionUrl?: string; sourceExported: boolean } | undefined {
+    const v = this.linkedViews.get(normalizeNotionId(id));
+    if (!v) return undefined;
+    const source = v.view.linkedView?.sourceDatabaseId;
+    const exported = source ? this.databases.get(source) : undefined;
+    // Notion opens any object by its bare id; the exported database has its own URL.
+    const sourceNotionUrl = exported?.url || (source ? `https://www.notion.so/${source.replace(/-/g, "")}` : undefined);
+    return { notionUrl: v.view.url, ...(sourceNotionUrl ? { sourceNotionUrl } : {}), sourceExported: !!exported };
+  }
+
+  /**
    * The database to show for a database id in a page body: the database itself, or for a linked
    * view the database it shows (with the view's own inline flag). `undefined` when neither is
    * in the export; `linkedView` then says whether it was a view.

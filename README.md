@@ -278,7 +278,7 @@ npm run n2c -- browser-check --database-url https://<site>.atlassian.net/wiki/sp
 | Standalone (full-page) database | Database in the page tree |
 | Inline database in a page body | Database created as a child of that page, embedded at the same position (ADF `native-embed:database`) |
 | Linked database view (`link_to_page`) | Embed of the already migrated database |
-| Linked database view placed in a page (a view of a database elsewhere) | Embed of that database, or a link for a full-page view; not a database of its own. If that database is not in the export (outside the roots, or not shared with the connection), a note takes its place and `plan` and `import` warn |
+| Linked database view placed in a page (a view of a database elsewhere) | A note saying a view was here, with links to the migrated database and to the view in Notion, then an embed of that database (a link for a full-page view); not a database of its own. If that database is not in the export (outside the roots, or not shared with the connection), a warning note with the view's Notion link (and the database's, when known) takes its place, and `plan` and `import` warn |
 | Row pages and their sub-pages | Child pages of the database, linked to the entry through the `Page` column; sub-pages stay ordinary children |
 
 ### Field types

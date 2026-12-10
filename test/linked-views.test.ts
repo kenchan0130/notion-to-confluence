@@ -24,6 +24,7 @@ const DS = id(10); // D's data source
 const XS = id(11); // X's data source
 const R1 = id(20);
 const T = "2026-01-01T00:00:00.000Z";
+const hex = (x: string) => x.replace(/-/g, "");
 
 const dbBlock = (dbId: string): ExportedBlock => ({ id: dbId, type: "child_database", has_children: false, child_database: { title: "" } });
 
@@ -162,10 +163,11 @@ describe("plan and conversion of linked views", () => {
       has_children: false,
       paragraph: { rich_text: [{ type: "mention", plain_text: "view", href: null, annotations: { bold: false, italic: false, strikethrough: false, underline: false, code: false, color: "default" }, mention: { type: "database", database: { id: V } } }] },
     };
-    s.addPage(page(P, [dbBlock(V), dbBlock(U), mention]));
+    s.addPage(page(P, [dbBlock(V), dbBlock(U), dbBlock(W), mention]));
     s.addDatabase(database(D));
     s.addDatabase(database(V, { isInline: true, dataSources: [], linkedView: { sourceDatabaseId: D } }));
     s.addDatabase(database(U, { isInline: true, dataSources: [], linkedView: {} }));
+    s.addDatabase(database(W, { isInline: true, dataSources: [], url: `https://www.notion.so/${hex(W)}`, linkedView: { sourceDatabaseId: X } }));
     s.resolveLinkedViews();
 
     const ctx = createContext({
@@ -178,22 +180,33 @@ describe("plan and conversion of linked views", () => {
         const t = s.databaseTarget(x);
         return t.id ? { url: `https://example.com/db/${t.id}`, isInline: t.isInline } : undefined;
       },
-      isUnmigratedLinkedView: (x) => {
-        const t = s.databaseTarget(x);
-        return t.id === undefined && t.linkedView;
-      },
+      linkedView: (x) => s.linkedViewLinks(x),
     });
-    const doc = JSON.stringify(convertPage(s.pages.get(P)!.blocks, ctx));
-    expect(doc).toContain(`https://example.com/db/${D}`);
-    expect(doc).toContain("linked view of a database that is not migrated");
-    expect(ctx.warnings).toEqual([expect.objectContaining({ blockId: U, kind: "unresolved-link" })]);
+    const blocks = convertPage(s.pages.get(P)!.blocks, ctx);
+    const json = JSON.stringify(blocks);
+    // V: a note (it was a view; the database without its filters; the view in Notion), then the embed.
+    expect(json).toContain(`https://example.com/db/${D}`);
+    expect(json).toContain("A Notion database view was here. It shows the database");
+    expect(json).toContain(`https://www.example.com/${V}`);
+    // U: a warning note with the view in Notion; W: also its source database in Notion.
+    expect(json).toContain("could not be migrated");
+    expect(json).toContain(`https://www.example.com/${U}`);
+    expect(json).toContain(`https://www.notion.so/${hex(X)}`);
+    expect(ctx.warnings.map((w) => w.blockId)).toEqual([U, W]);
+
+    // The source is being migrated but has no Confluence database (its create failed): no claim
+    // that it is outside the migration.
+    const failed = createContext({ pageId: P, resolveDatabase: () => undefined, linkedView: (x) => s.linkedViewLinks(x) });
+    const out = JSON.stringify(convertPage([dbBlock(V)], failed));
+    expect(out).not.toContain("could not be migrated");
+    expect(failed.warnings).toEqual([expect.objectContaining({ blockId: V, message: expect.stringContaining("database not migrated") })]);
 
     const dir = await mkdtemp(join(tmpdir(), "n2c-views-plan-"));
     const config = ConfigSchema.parse({ notion: { rootIds: [P] }, confluence: { spaceId: "S" }, outDir: dir, statePath: join(dir, "state.json") });
     const r = buildPlan(s, await MigrationState.load(config.statePath), UserDirectory.fromSources([]), config);
-    expect(r.counts).toMatchObject({ databases: 1, linkedViews: 2, linkedViewsWithoutSource: 1 });
+    expect(r.counts).toMatchObject({ databases: 1, linkedViews: 3, linkedViewsWithoutSource: 2 });
     expect(r.tree.filter((l) => l.includes("[DB"))).toHaveLength(1);
-    expect(r.warnings.filter((w) => w.message.includes("linked database view"))).toHaveLength(1);
-    expect(r.warningsByKind["unresolved-link"]).toBe(1); // the mention of V resolves to D
+    expect(r.warnings.filter((w) => w.message.includes("linked database view"))).toHaveLength(2);
+    expect(r.warningsByKind["unresolved-link"]).toBe(2); // the mention of V resolves to D
   });
 });
