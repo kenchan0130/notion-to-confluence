@@ -115,6 +115,10 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       const title = String(p.title ?? "");
       const db = ctx.resolveDatabase(b.id);
       if (db) return db.isInline ? [databaseEmbed(db.url)] : [paragraph([{ type: "inlineCard", attrs: { url: db.url } }])];
+      if (ctx.isUnmigratedLinkedView?.(b.id)) {
+        ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `linked database view; its source database is not migrated: ${title || b.id}` });
+        return [paragraph([text(`🗂 ${title || "Linked database view"} (linked view of a database that is not migrated)`)])];
+      }
       ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `database not migrated: ${title || b.id}` });
       return [paragraph([text(`🗂 ${title || b.id}`)])];
     }

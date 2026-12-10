@@ -278,6 +278,7 @@ npm run n2c -- browser-check --database-url https://<site>.atlassian.net/wiki/sp
 | Standalone (full-page) database | Database in the page tree |
 | Inline database in a page body | Database created as a child of that page, embedded at the same position (ADF `native-embed:database`) |
 | Linked database view (`link_to_page`) | Embed of the already migrated database |
+| Linked database view placed in a page (a view of a database elsewhere) | Embed of that database, or a link for a full-page view; not a database of its own. If that database is not in the export (outside the roots, or not shared with the connection), a note takes its place and `plan` and `import` warn |
 | Row pages and their sub-pages | Child pages of the database, linked to the entry through the `Page` column; sub-pages stay ordinary children |
 
 ### Field types
@@ -370,6 +371,7 @@ Two gaps remain: a footer comment posted just before the stop, and not recorded 
 - **Dates keep only the date.** Time of day and the end of a range are dropped (and reported).
 - **Public API reads lag UI writes by 10 seconds or more.** Verification polls until the data appears.
 - Values whose field type was changed later in the UI read back as empty through the public API (observed on a live site), so fields are created with the right type before values are imported.
+- **Linked database views do not keep their own filters, sorts or layout.** They show the source database as it is migrated. The export tells views apart by the parent of their data source; links and mentions of a view lead to the source database. An export made before this (data sources without their owner) must be refreshed with `export --update` (`--resume` keeps the old files) before `import`, which otherwise refuses to run (`plan` and `verify` warn).
 - Equation blocks become LaTeX code blocks.
 - Layouts with 4 or more columns are stacked vertically.
 - Notion's edit history is not migrated.

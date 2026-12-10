@@ -368,20 +368,31 @@ export class Importer {
       codeBlockStyle: this.d.config.convert.codeBlockStyle,
       resolveUser: (id, name) => users.resolve(id, name),
       resolvePage: (notionId) => {
-        const m = state.get(normalizeNotionId(notionId));
+        // A link to a linked view goes to the database it shows.
+        const view = this.d.store.linkedViews.get(normalizeNotionId(notionId));
+        const id = view ? view.sourceId : normalizeNotionId(notionId);
+        if (!id) return undefined;
+        const m = state.get(id);
         if (!m) return undefined;
         if (m.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
-        if (m.kind === "database") return this.resolveDatabaseUrl(normalizeNotionId(notionId));
+        if (m.kind === "database") return this.resolveDatabaseUrl(id);
         return { url: client.pageUrl(m.confluenceId) };
       },
       resolveDatabase: (notionId) => {
-        const id = normalizeNotionId(notionId);
+        // A linked view resolves to the database it shows.
+        const target = this.d.store.databaseTarget(notionId);
+        if (target.id === undefined) return undefined;
+        const id = target.id;
         const m = state.get(id);
         if (!m || m.kind !== "database") return undefined;
         const db = this.d.store.databases.get(id);
         const url = m.webui ? `${client.baseUrl}/wiki${m.webui}` : this.resolveDatabaseUrl(id)?.url;
         if (!url) return undefined;
-        return { url, isInline: db?.isInline ?? false, title: db ? this.titleOf(db) : undefined };
+        return { url, isInline: target.isInline, title: db ? this.titleOf(db) : undefined };
+      },
+      isUnmigratedLinkedView: (notionId) => {
+        const target = this.d.store.databaseTarget(notionId);
+        return target.id === undefined && target.linkedView;
       },
       resolveMedia: (block: ExportedBlock) => {
         if (!block._localFile) return undefined;

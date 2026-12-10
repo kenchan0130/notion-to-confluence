@@ -25,8 +25,13 @@ export interface ConvertContext {
   resolveUser(notionUserId: string, fallbackName?: string): { accountId?: string; name: string };
   /** Notion page/database id -> Confluence URL. undefined when not migrated. */
   resolvePage(notionId: string): { url: string; title?: string } | undefined;
-  /** Notion database id -> migrated Confluence database. */
+  /**
+   * Notion database id -> migrated Confluence database. For a linked database view, the
+   * database it shows, with the view's own `isInline`.
+   */
   resolveDatabase(notionId: string): { url: string; isInline: boolean; title?: string } | undefined;
+  /** True for a linked database view whose source database is not migrated. */
+  isUnmigratedLinkedView?(notionId: string): boolean;
   /** Downloaded file -> uploaded attachment. */
   resolveMedia(block: ExportedBlock): ResolvedMedia | undefined;
   warn(w: Omit<ConvertWarning, "pageId">): void;

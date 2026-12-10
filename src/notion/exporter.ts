@@ -454,11 +454,22 @@ export class NotionExporter {
     }
     this.log(`database ${id}`);
     const dataSources: ExportedDatabase["dataSources"] = [];
+    let sourceDatabaseId: string | undefined;
     // Since Notion-Version 2025-09-03 a database can hold several data sources.
     for (const ref of db.data_sources ?? []) {
       const ds = (await this.notion.dataSources.retrieve({ data_source_id: ref.id })) as unknown as {
         properties: Record<string, unknown>;
+        parent?: { type?: string; database_id?: string };
       };
+      // A linked database view lists the data source of the database it shows, whose parent is
+      // that database. Its rows belong there: they are not read (or enqueued) here, and the
+      // source database is not enqueued either, since it may lie outside the roots.
+      // TODO(verify): observed indirectly (many databases listing one data source id).
+      const owner = ds.parent?.database_id ? normalizeNotionId(ds.parent.database_id) : undefined;
+      if (owner && owner !== normalizeNotionId(id)) {
+        sourceDatabaseId ??= owner;
+        continue;
+      }
       const rowIds: string[] = [];
       const limit = this.opts.maxRowsPerDatabase;
       // On --update the row cap must not swap rows: the query order is not stable, so a new row
@@ -484,7 +495,7 @@ export class NotionExporter {
         this.enqueue("page", row.id);
       }
       if (skipped) this.log(`data source ${ref.id}: ${skipped} rows not exported (notion.maxRowsPerDatabase)`);
-      dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds });
+      dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds, ...(owner ? { databaseId: owner } : {}) });
     }
     const out: ExportedDatabase = {
       kind: "database",
@@ -497,6 +508,8 @@ export class NotionExporter {
       ...(db.created_by?.id ? { createdBy: db.created_by.id } : {}),
       lastEditedTime: db.last_edited_time ?? "",
       dataSources,
+      // No data source at all: a view of a database not shared with the integration.
+      ...(dataSources.length === 0 ? { linkedView: sourceDatabaseId ? { sourceDatabaseId } : {} } : {}),
       _exportedAt: startedAt,
     };
     await writeFileAtomic(dest, JSON.stringify(out, null, 2));

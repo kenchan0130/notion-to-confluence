@@ -63,6 +63,11 @@ export interface ExportedDataSource {
   /** Raw property schema. */
   properties: Record<string, unknown>;
   rowIds: string[];
+  /**
+   * The database that owns this data source (its parent). Exports made before linked views were
+   * told apart lack it; see `ExportStore.staleExportProblem`.
+   */
+  databaseId?: string;
 }
 
 export interface ExportedDatabase {
@@ -77,6 +82,12 @@ export interface ExportedDatabase {
   createdBy?: string;
   lastEditedTime: string;
   dataSources: ExportedDataSource[];
+  /**
+   * Set for a linked database view: it shows a data source of another database and has no rows
+   * of its own. `sourceDatabaseId` is that database; missing when it is not shared with the
+   * integration (Notion then lists no data source for the view).
+   */
+  linkedView?: { sourceDatabaseId?: string };
   /** When this file was written (ISO). */
   _exportedAt?: string;
 }
