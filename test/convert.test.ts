@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { validator } from "@atlaskit/adf-utils/dist/cjs/validator/validator.js";
 import { convertPage } from "../src/convert/blocks.js";
 import { createContext } from "../src/convert/context.js";
 import { mapLanguage } from "../src/convert/languages.js";
@@ -6,6 +7,7 @@ import { notionIdFromUrl } from "../src/convert/richtext.js";
 import type { AdfNode } from "../src/convert/adf.js";
 import { block, bullet, code, p, pageMention, rt, todo, userMention } from "./fixtures.js";
 
+const validate = validator();
 const ctx = (extra: Parameters<typeof createContext>[0] = { pageId: "page" }) => createContext(extra);
 
 function walk(n: AdfNode, f: (n: AdfNode) => void) {
@@ -142,5 +144,79 @@ describe("schema safety", () => {
     });
     expect(d.content[0]!.content![0]!.type).toBe("nestedExpand");
     expect(c.warnings.some((w) => w.kind === "unsupported-block")).toBe(true);
+  });
+});
+
+describe("nesting that ADF does not allow directly", () => {
+  const media = (pageId = "page") =>
+    ctx({ pageId, resolveMedia: (b) => ({ fileId: `f-${b.id}`, collection: "contentId-1", fileName: "a.pdf" }) });
+  const valid = (d: AdfNode) => {
+    const errors: string[] = [];
+    validate(d as never, (entity, error) => {
+      errors.push(`${(entity as { type?: string }).type}: ${error.code} ${error.message}`);
+      return undefined;
+    });
+    return errors;
+  };
+  const file = () => block("file", { type: "file", file: { url: "https://files.example.com/a.pdf" }, caption: [] });
+  const bookmark = () => block("bookmark", { url: "https://example.com/doc", caption: [] });
+
+  it("adds text, files and links under a to-do to the item itself", () => {
+    const c = media();
+    const d = convertPage([todo("task", false, [p(rt("note")), file(), bookmark()])], c);
+    expect(d.content.map((n) => n.type)).toEqual(["taskList"]);
+    const item = d.content[0]!.content![0]!;
+    expect(item.content!.map((n) => n.type)).toEqual(["text", "hardBreak", "text", "hardBreak", "mediaInline", "hardBreak", "inlineCard"]);
+    expect(c.warnings).toEqual([]);
+    expect(valid(d)).toEqual([]);
+  });
+
+  it("adds bulleted and numbered lists under a to-do to the item as marked lines", () => {
+    const c = media();
+    const num = (t: string) => block("numbered_list_item", { rich_text: [rt(t)] });
+    const d = convertPage([todo("task", false, [bullet("b1", [bullet("b1a")]), num("n1"), num("n2")])], c);
+    expect(d.content.map((n) => n.type)).toEqual(["taskList"]);
+    const texts = d.content[0]!.content![0]!.content!.filter((n) => n.type === "text").map((n) => n.text);
+    expect(texts).toEqual(["task", "• ", "b1", "\u00a0\u00a0• ", "b1a", "1. ", "n1", "2. ", "n2"]);
+    expect(c.warnings).toEqual([]);
+    expect(valid(d)).toEqual([]);
+  });
+
+  it("splits a to-do list around other blocks, keeping order and depth", () => {
+    const c = media();
+    const quote = block("quote", { rich_text: [rt("q")] });
+    const d = convertPage([todo("a", false, [todo("a1", false, [quote]), todo("a2", true)]), todo("b", false)], c);
+    expect(d.content.map((n) => n.type)).toEqual(["taskList", "blockquote", "taskList"]);
+    // The list resumes at a2's depth, then b at the top.
+    expect(d.content[2]!.content!.map((n) => n.type)).toEqual(["taskList", "taskItem"]);
+    expect(c.warnings.map((w) => w.kind)).toEqual(["degraded-nesting"]);
+    expect(valid(d)).toEqual([]);
+  });
+
+  it("shows files and link cards in list items inline", () => {
+    const c = media();
+    const d = convertPage([bullet("a", [file(), bookmark()])], c);
+    const item = d.content[0]!.content![0]!;
+    expect(item.content!.map((n) => n.content![0]!.type)).toEqual(["text", "mediaInline", "inlineCard"]);
+    expect(c.warnings).toEqual([]);
+    expect(valid(d)).toEqual([]);
+  });
+
+  it("unfolds toggles where a nested toggle cannot go, keeping their content", () => {
+    const c = ctx();
+    const table = block("table", { table_width: 1, has_column_header: false, has_row_header: false }, [block("table_row", { cells: [[rt("cell")]] })]);
+    const inner = block("toggle", { rich_text: [rt("inner")] }, [p(rt("deep"))]);
+    const d = convertPage(
+      [
+        bullet("a", [block("toggle", { rich_text: [rt("in list")] }, [p(rt("x"))])]),
+        block("toggle", { rich_text: [rt("outer")] }, [block("toggle", { rich_text: [rt("middle")] }, [inner, table])]),
+      ],
+      c,
+    );
+    const text = JSON.stringify(d);
+    for (const t of ["in list", "x", "middle", "inner", "deep", "cell"]) expect(text).toContain(t);
+    expect(d.content[1]!.type).toBe("expand");
+    expect(d.content[1]!.content!.some((n) => n.type === "table")).toBe(true);
+    expect(valid(d)).toEqual([]);
   });
 });
