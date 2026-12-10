@@ -2,6 +2,8 @@ import writeFileAtomic from "write-file-atomic";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile, access } from "node:fs/promises";
 import { join, extname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import pRetry, { AbortError } from "p-retry";
 import { APIResponseError, type Client, iteratePaginatedAPI, isFullBlock, isFullPage } from "@notionhq/client";
 import type {
   ExportedBlock,
@@ -12,7 +14,8 @@ import type {
 } from "./model.js";
 import { plainText } from "./model.js";
 import { normalizeNotionId } from "./ids.js";
-import { isTransientNotionError } from "./client.js";
+import { isTransientNotionError, retryAfterMs } from "./client.js";
+import { type NetworkGate, isConnectError } from "../util/network-gate.js";
 import {
   childRefs,
   isUnchanged,
@@ -56,6 +59,8 @@ export interface ExportOptions {
   /** Also read comments on each block (one request per block). Default true. */
   blockComments?: boolean;
   log?: (msg: string) => void;
+  /** The Notion client's network gate: file downloads then wait for the network with it. */
+  networkGate?: NetworkGate;
   /** Injected for tests. */
   download?: (url: string, dest: string) => Promise<void>;
 }
@@ -86,7 +91,8 @@ export class NotionExporter {
   ) {
     this.paths = exportPaths(opts.outDir);
     this.log = opts.log ?? (() => {});
-    this.download = opts.download ?? downloadFile;
+    this.download =
+      opts.download ?? ((url, dest) => downloadFile(url, dest, { onRetry: this.log, ...(opts.networkGate ? { networkGate: opts.networkGate } : {}) }));
   }
 
   async run(rootIds: string[]): Promise<void> {
@@ -511,10 +517,95 @@ async function exists(p: string) {
   }
 }
 
-async function downloadFile(url: string, dest: string) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`download failed ${res.status}: ${dest}`);
-  await writeFileAtomic(dest, Buffer.from(await res.arrayBuffer()));
+/** Time allowed for one download attempt, body included; generous for large files. */
+const DOWNLOAD_ATTEMPT_TIMEOUT_MS = 5 * 60_000;
+/**
+ * No retry starts after this long. Signed file URLs expire about an hour after the page was
+ * read, so retrying past that only ends in a 403; `export --resume` reads the page again.
+ */
+const DOWNLOAD_RETRY_BUDGET_MS = 10 * 60_000;
+
+/** Statuses of a file download worth another try; anything else (an expired URL's 403) is final. */
+const RETRIABLE_DOWNLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+
+class DownloadStatusError extends Error {
+  constructor(
+    readonly response: Response,
+    dest: string,
+  ) {
+    super(`download failed ${response.status}: ${dest}`);
+  }
+}
+
+/**
+ * Downloads a Notion-hosted file (a signed URL on Notion's file storage, outside the API client
+ * and its retries). Each attempt, body included, is cut off after `attemptTimeoutMs`; transient
+ * statuses, timeouts and dropped connections are retried with back-off (or the server's
+ * Retry-After) while `budgetMs` lasts. With a network gate, a download that cannot connect waits
+ * for the network with every other request instead of being retried here.
+ */
+export async function downloadFile(
+  url: string,
+  dest: string,
+  opts: {
+    fetchFn?: typeof fetch;
+    networkGate?: NetworkGate;
+    retries?: number;
+    minTimeout?: number;
+    attemptTimeoutMs?: number;
+    budgetMs?: number;
+    onRetry?: (message: string) => void;
+  } = {},
+): Promise<void> {
+  const base = opts.fetchFn ?? fetch;
+  const attemptTimeoutMs = opts.attemptTimeoutMs ?? DOWNLOAD_ATTEMPT_TIMEOUT_MS;
+  // The gate's attempt timeout starts once it lets the request go, not during a network wait.
+  const send = opts.networkGate
+    ? (() => {
+        const gated = opts.networkGate.wrap(base, { attemptTimeoutMs });
+        return () => gated(url);
+      })()
+    : () => base(url, { signal: AbortSignal.timeout(attemptTimeoutMs) });
+  const onRetry = opts.onRetry ?? ((m: string) => console.error(m));
+  const maxTimeout = 30_000;
+  const body = await pRetry(
+    async () => {
+      const res = await send();
+      if (!res.ok) {
+        // Release the connection before trying again.
+        await res.body?.cancel().catch(() => {});
+        const error = new DownloadStatusError(res, dest);
+        // Not worth another try: fail at once.
+        if (!RETRIABLE_DOWNLOAD_STATUSES.has(res.status)) throw new AbortError(error);
+        throw error;
+      }
+      return Buffer.from(await res.arrayBuffer());
+    },
+    {
+      retries: opts.retries ?? 5,
+      minTimeout: opts.minTimeout ?? 1000,
+      maxTimeout,
+      maxRetryTime: opts.budgetMs ?? DOWNLOAD_RETRY_BUDGET_MS,
+      shouldRetry: async ({ error, attemptNumber, retryDelay }) => {
+        // The gate has already waited for the network and given up.
+        if (opts.networkGate && isConnectError(error)) return false;
+        const advised = error instanceof DownloadStatusError ? retryAfterMs(error.response) : undefined;
+        const extra = advised === undefined ? 0 : Math.max(0, Math.min(advised, maxTimeout) - retryDelay);
+        onRetry(
+          `notion: download of ${dest} failed (${describeError(error)}); retrying in ${Math.round((retryDelay + extra) / 1000)}s (attempt ${attemptNumber + 1})`,
+        );
+        if (extra) await sleep(extra);
+        return true;
+      },
+    },
+  );
+  await writeFileAtomic(dest, body);
+}
+
+/** Error message with the first cause's code, e.g. "fetch failed (ECONNRESET)". */
+function describeError(e: Error): string {
+  const code = (e.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? `${e.message} (${code})` : e.message;
 }
 
 function fileNameFromUrl(url: string): string {

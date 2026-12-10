@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
 import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
 import { ttyPrompter } from "./util/prompt.js";
-import { createNotionClient } from "./notion/client.js";
+import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
 import { listRoots } from "./notion/roots.js";
 import writeFileAtomic from "write-file-atomic";
@@ -142,14 +142,16 @@ program
   .action(async (o: { resume?: boolean; update?: boolean }) => {
     const config = await cfg();
     if (!config.notion.rootIds.length) throw new Error("notion.rootIds is empty: run `n2c roots --write` to fill it from what is shared with the integration");
+    // Shared with file downloads, so that they wait for the network with the API requests.
+    const networkGate = createNotionNetworkGate({ networkMaxWaitMs: config.network.maxWaitMinutes * 60_000, log });
     const notion = createNotionClient({
       token: await setting(SETTINGS.notionToken),
       apiVersion: config.notion.apiVersion,
       requestsPerSecond: config.notion.requestsPerSecond,
-      networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
+      networkGate,
       log,
     });
-    await new NotionExporter(notion, { outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
+    await new NotionExporter(notion, { networkGate, outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
     log("export done");
   });
 
