@@ -40,6 +40,7 @@
     "notionOrigin": "https://app.notion.com",
     "principalMap": { "workspace": "<Confluence group id>", "<Notion group or teamspace name>": "<Confluence group id>" }
   },
+  "network": { "maxWaitMinutes": 30 },
   "outDir": "out",
   "statePath": "n2c.state.json"
 }
