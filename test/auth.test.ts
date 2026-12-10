@@ -107,7 +107,10 @@ describe("stored Notion session", () => {
     expect(notionSessionHost("https://app.notion.com")).toBe("notion:app.notion.com");
     await saveSession(store, "example.atlassian.net", { cookies: [], origins: [] });
     await saveSession(store, notionSessionHost("https://app.notion.com"), { cookies: [{ name: "n" }], origins: [] });
-    expect(await forgetNotionSession(store, "https://app.notion.com")).toBeGreaterThan(0);
+    await saveSession(store, notionSessionHost("https://www.notion.so"), { cookies: [], origins: [] });
+    // Without a config the usual hosts are cleared.
+    expect(await forgetNotionSession(store)).toBeGreaterThan(0);
+    expect(await loadSession(store, notionSessionHost("https://www.notion.so"))).toBeUndefined();
     expect(await loadSession(store, notionSessionHost("https://app.notion.com"))).toBeUndefined();
     expect(await loadSession(store, "example.atlassian.net")).toEqual({ cookies: [], origins: [] });
   });

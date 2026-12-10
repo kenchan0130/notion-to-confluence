@@ -217,7 +217,7 @@ The Notion API does not expose sharing, so `n2c sharing-report` opens a browser 
 
 Notion groups, teamspaces and the whole workspace are matched to Confluence groups through `sharing.principalMap` (key: Notion id or name, or `workspace`; value: Confluence group id). People are matched through the user mapping.
 
-The Notion login (used by `sharing-report` and `resolve-views`) is stored like the Confluence one: in the OS keyring, under service `n2c`, account `storage-state:notion:<Notion host>`, so later runs, for other spaces too, ask you to log in only after it expires. It is never written to disk or logged. This session can read and change everything the Notion account can, so delete it when the migration is done with `n2c logout --notion`, or pass `--no-store-session` to log in every time without storing it.
+The Notion login (used by `sharing-report` and `resolve-views`) is stored like the Confluence one: its Notion cookies go in the OS keyring, under service `n2c`, account `storage-state:notion:<Notion host>`, so later runs, for other spaces too, ask you to log in only after it expires. It is never written to disk or logged, and the run that first stores it says so. This session can read and change everything the Notion account can, so delete it when the migration is done with `n2c logout --notion`, or pass `--no-store-session` to log in every time without storing it.
 
 The Notion requests are not an official API and their format has not been checked yet. Run with `--dump` to keep the raw responses in `out/notion-sharing-raw/`, and `--from-dump out/notion-sharing-raw` to rebuild the report from them without opening Notion.
 

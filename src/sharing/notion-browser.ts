@@ -9,9 +9,15 @@ type StorageState = Exclude<Parameters<Browser["newContext"]>[0], undefined>["st
 /** Key of the stored Notion session, apart from the Confluence one: `storage-state:notion:<host>`. */
 export const notionSessionHost = (origin: string) => `notion:${new URL(origin).host}`;
 
-/** Deletes the stored Notion session. Returns the number of entries removed. */
-export function forgetNotionSession(store: CredentialStore, origin: string): Promise<number> {
-  return deleteSession(store, notionSessionHost(origin));
+/**
+ * Deletes the stored Notion session for the given origin and for the usual Notion hosts (so it
+ * is found even when the config cannot be read). Returns the number of entries removed.
+ */
+export async function forgetNotionSession(store: CredentialStore, origin?: string): Promise<number> {
+  const origins = new Set([...(origin ? [origin] : []), "https://app.notion.com", "https://www.notion.so"]);
+  let n = 0;
+  for (const o of origins) n += await deleteSession(store, notionSessionHost(o));
+  return n;
 }
 
 /**
@@ -38,15 +44,21 @@ export async function openNotionSession(opts: {
     await page.goto(opts.origin);
     const source = new BrowserRecordSource(page, opts.origin, opts.dumpDir);
     if (stored) {
-      // Let the app settle on its page before the first check.
-      await page.waitForLoadState("load").catch(() => undefined);
-      const state = await source.loginState().catch(() => ({ ok: false }));
-      if (state.ok) {
-        opts.log("Notion: using the stored login session; reading records…");
-        await store(opts, context);
-        return { source, close };
+      // The app still navigates after loading, which can cut a check off: try for a while
+      // before calling the session expired.
+      let detail = "";
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        await page.waitForLoadState("load").catch(() => undefined);
+        const state = await source.loginState().catch((e: Error) => ({ ok: false, detail: e.message.split("\n")[0] }));
+        if (state.ok) {
+          opts.log("Notion: using the stored login session; reading records…");
+          await store(opts, context, stored);
+          return { source, close };
+        }
+        detail = state.detail ?? "";
+        await page.waitForTimeout(2000 * attempt);
       }
-      opts.log("Notion: the stored login session has expired.");
+      opts.log(`Notion: the stored login session does not work any more (${detail}).`);
     }
     opts.log("Log in to Notion in the browser window (the workspace being migrated). Waiting for the login…");
     const deadline = Date.now() + (opts.timeoutMs ?? 10 * 60_000);
@@ -62,7 +74,7 @@ export async function openNotionSession(opts: {
       await page.waitForTimeout(3000);
     }
     opts.log("Notion login detected; reading records…");
-    await store(opts, context);
+    await store(opts, context, stored);
     return { source, close };
   } catch (e) {
     await close();
@@ -80,11 +92,19 @@ async function loadStored(store: CredentialStore, origin: string, log: (m: strin
   }
 }
 
-/** Keeps the session for the next run. A failure to store it does not stop this run. */
-async function store(opts: { origin: string; store?: CredentialStore; log: (m: string) => void }, context: BrowserContext) {
+/**
+ * Keeps the session for the next run: the Notion cookies only (the login lives in them; local
+ * storage is large and not needed), and only when they changed, so a run does not rewrite the
+ * keyring needlessly. A failure to store it does not stop this run.
+ */
+async function store(opts: { origin: string; store?: CredentialStore; log: (m: string) => void }, context: BrowserContext, stored: StorageState | undefined) {
   if (!opts.store) return;
   try {
-    await saveSession(opts.store, notionSessionHost(opts.origin), await context.storageState());
+    const cookies = (await context.cookies()).filter((c) => /(^|\.)notion\.(so|com)$/.test(c.domain.replace(/^\./, "")));
+    const state = { cookies, origins: [] };
+    if (stored && JSON.stringify(stored) === JSON.stringify(state)) return;
+    await saveSession(opts.store, notionSessionHost(opts.origin), state);
+    if (!stored) opts.log("Notion: login session stored in the OS keyring for later runs; `n2c logout --notion` deletes it.");
   } catch (e) {
     opts.log(`Notion: could not store the login session (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); you will be asked to log in next time.`);
   }

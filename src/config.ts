@@ -18,9 +18,6 @@ const RestrictionRule = z.object({
     .object({ users: z.array(z.string()).default([]), groups: z.array(z.string()).default([]) /* group ids */ })
     .optional(),
 }).refine((r) => r.ownerOnly || r.read || r.update, { message: "a restriction rule needs read, update or ownerOnly" });
-/** Where the Notion web app is opened (sharing-report, resolve-views). */
-export const DEFAULT_NOTION_ORIGIN = "https://app.notion.com";
-
 export type RestrictionRule = z.infer<typeof RestrictionRule>;
 
 export const ConfigSchema = z.object({
@@ -118,14 +115,14 @@ export const ConfigSchema = z.object({
   sharing: z
     .object({
       /** Origin of the Notion web app the user logs in to. */
-      notionOrigin: z.string().url().default(DEFAULT_NOTION_ORIGIN),
+      notionOrigin: z.string().url().default("https://app.notion.com"),
       /**
        * Confluence group id for Notion groups and teamspaces (keyed by Notion id or name) and for
        * "workspace" (everyone in the Notion workspace). Used to check that access carries over.
        */
       principalMap: z.record(z.string(), z.string()).default({}),
     })
-    .default({ notionOrigin: DEFAULT_NOTION_ORIGIN, principalMap: {} }),
+    .default({ notionOrigin: "https://app.notion.com", principalMap: {} }),
   outDir: z.string().default("out"),
   statePath: z.string().default("n2c.state.json"),
 });

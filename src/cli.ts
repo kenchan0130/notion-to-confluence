@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import pLimit from "p-limit";
 import { join } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
-import { DEFAULT_NOTION_ORIGIN, loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
+import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
@@ -333,7 +333,7 @@ program
   .action(async (o: { notion?: boolean }) => {
     const config = await cfg().catch(() => undefined);
     if (o.notion) {
-      const n = await forgetNotionSession(credentialStore(), config?.sharing.notionOrigin ?? DEFAULT_NOTION_ORIGIN);
+      const n = await forgetNotionSession(credentialStore(), config?.sharing.notionOrigin);
       log(n ? `deleted the Notion login session (${n} entries)` : "no stored Notion login session");
       return;
     }
