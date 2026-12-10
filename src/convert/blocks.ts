@@ -191,7 +191,8 @@ function taskLists(items: ExportedBlock[], ctx: ConvertContext, container: Conta
         const listMarker = k.type === "bulleted_list_item" ? "• " : k.type === "numbered_list_item" ? `${numberIn(kids, i)}. ` : "";
         const folded = folding ? inlineForm(k, ctx, listMarker) : undefined;
         if (folded) {
-          content.push(...(content.length ? [{ type: "hardBreak" }] : []), ...folded);
+          // An empty paragraph adds nothing (not even a line break).
+          if (folded.length) content.push(...(content.length ? [{ type: "hardBreak" }] : []), ...folded);
           i++;
           continue;
         }
@@ -252,9 +253,9 @@ function inlineForm(b: ExportedBlock, ctx: ConvertContext, marker = ""): AdfNode
   // List items: one line each, marked and indented ("• a", "  • a1"), sub-items included.
   if (b.type === "bulleted_list_item" || b.type === "numbered_list_item") {
     const lines: AdfNode[] = [text(marker), ...inline(b, ctx)];
-    let n = 0;
-    for (const k of b._children ?? []) {
-      const sub = k.type === "bulleted_list_item" || k.type === "numbered_list_item" ? `${"\u00a0".repeat(marker.length)}${k.type === "bulleted_list_item" ? "• " : `${++n}. `}` : undefined;
+    const kids = b._children ?? [];
+    for (const [i, k] of kids.entries()) {
+      const sub = k.type === "bulleted_list_item" || k.type === "numbered_list_item" ? `${"\u00a0".repeat(marker.length)}${k.type === "bulleted_list_item" ? "• " : `${numberIn(kids, i)}. `}` : undefined;
       const folded = sub ? inlineForm(k, ctx, sub) : undefined;
       if (!folded) return undefined;
       lines.push({ type: "hardBreak" }, ...folded);
@@ -263,6 +264,8 @@ function inlineForm(b: ExportedBlock, ctx: ConvertContext, marker = ""): AdfNode
   }
   if (b._children?.length) return undefined;
   if (b.type === "paragraph") return inline(b, ctx);
+  // A caption has no place in an inline node: keep such blocks as blocks.
+  if ((p.caption as RichText[] | undefined)?.length) return undefined;
   if (b.type === "child_page") {
     const hit = ctx.resolvePage(b.id);
     return hit ? [{ type: "inlineCard", attrs: { url: hit.url } }] : undefined;

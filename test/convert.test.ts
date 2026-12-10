@@ -174,7 +174,7 @@ describe("nesting that ADF does not allow directly", () => {
   it("adds bulleted and numbered lists under a to-do to the item as marked lines", () => {
     const c = media();
     const num = (t: string) => block("numbered_list_item", { rich_text: [rt(t)] });
-    const d = convertPage([todo("task", false, [bullet("b1", [bullet("b1a")]), num("n1"), num("n2")])], c);
+    const d = convertPage([todo("task", false, [bullet("b1", [bullet("b1a")]), num("n1"), num("n2"), p()])], c);
     expect(d.content.map((n) => n.type)).toEqual(["taskList"]);
     const texts = d.content[0]!.content![0]!.content!.filter((n) => n.type === "text").map((n) => n.text);
     expect(texts).toEqual(["task", "• ", "b1", "\u00a0\u00a0• ", "b1a", "1. ", "n1", "2. ", "n2"]);
