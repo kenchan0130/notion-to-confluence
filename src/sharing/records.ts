@@ -20,7 +20,7 @@ import { normalizeNotionId } from "../notion/ids.js";
  *  - the logged-in check `POST /api/v3/getSpaces` returning 200.
  */
 
-export type RecordTable = "block" | "collection" | "space" | "team" | "notion_user";
+export type RecordTable = "block" | "collection" | "collection_view" | "space" | "team" | "notion_user";
 
 export interface RecordPointer {
   table: RecordTable;
