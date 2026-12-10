@@ -4,6 +4,14 @@ const DEFAULT_TITLE = "Untitled";
 
 /** Confluence titles are limited to 255 characters; cut the base so the suffix still fits. */
 export const MAX_TITLE = 255;
+/**
+ * A Notion title as a Confluence title: line breaks, tabs and other control characters (rows
+ * created from chat messages carry them) become single spaces; empty becomes "Untitled".
+ */
+export function baseTitle(title: string): string {
+  return fitTitle(title.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim() || DEFAULT_TITLE);
+}
+
 export function fitTitle(base: string, suffix = ""): string {
   const room = MAX_TITLE - [...suffix].length;
   const chars = [...base];
@@ -21,7 +29,7 @@ export function fitTitle(base: string, suffix = ""): string {
  */
 export function planTitles(store: ExportStore, spaceOf: (notionId: string) => string = () => ""): Map<string, string> {
   const ordered = store.topologicalOrder();
-  const base = (o: { title: string }) => fitTitle(o.title.trim() || DEFAULT_TITLE);
+  const base = (o: { title: string }) => baseTitle(o.title);
   // Titles only have to be unique within one space.
   let space = "";
   const key = (t: string) => `${space}\u0000${t.toLowerCase()}`;

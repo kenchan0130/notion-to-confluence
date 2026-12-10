@@ -9,7 +9,7 @@ import type { ConvertContext, ConvertWarning } from "./convert/context.js";
 import { convertRichText } from "./convert/richtext.js";
 import type { AuthorStrategy } from "./authors.js";
 import type { DatabaseWriter } from "./databases.js";
-import { fitTitle, planTitles } from "./titles.js";
+import { baseTitle, fitTitle, planTitles } from "./titles.js";
 import { nearestRule } from "./rules.js";
 import type { SpaceRouter } from "./spaces.js";
 import type { ExportStore } from "./export-store.js";
@@ -167,7 +167,7 @@ export class Importer {
       const parentId = this.parentConfluenceId(obj);
       const spaceId = this.d.spaces.spaceIdFor(obj.id);
       if (opts.dryRun) {
-        const renamed = this.titleOf(obj) !== fitTitle(obj.title.trim() || "Untitled") ? ` (Notion title "${obj.title}" is used more than once)` : "";
+        const renamed = this.titleOf(obj) !== baseTitle(obj.title) ? ` (Notion title "${obj.title}" is used more than once)` : "";
         log(`[dry-run] create ${obj.kind} "${this.titleOf(obj)}"${renamed} under ${this.describeDryRunParent(obj, parentId)}`);
         return;
       }

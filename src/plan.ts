@@ -4,7 +4,7 @@ import type { ExportStore } from "./export-store.js";
 import type { MigrationState } from "./state.js";
 import type { UserDirectory } from "./users.js";
 import type { Config } from "./config.js";
-import { fitTitle, planTitles } from "./titles.js";
+import { baseTitle, planTitles } from "./titles.js";
 import { SpaceRouter } from "./spaces.js";
 
 export interface PlanReport {
@@ -106,7 +106,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
     tree,
     renamedTitles: all
       // Trimming and "Untitled" are not renames; only titles changed to stay unique are.
-      .filter((o) => titles.get(o.id) !== fitTitle(o.title.trim() || "Untitled"))
+      .filter((o) => titles.get(o.id) !== baseTitle(o.title))
       .map((o) => ({ notionId: o.id, notionTitle: o.title, confluenceTitle: titles.get(o.id)! })),
   };
 }
