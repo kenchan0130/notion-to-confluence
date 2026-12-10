@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { installAiOverlayHider } from "../src/browser/db-ui.js";
-import { AI_OVERLAY } from "../src/browser/selectors.js";
+import { AI_OVERLAY_SCRIPT } from "../src/browser/db-ui.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-describe("installAiOverlayHider", () => {
+describe("AI_OVERLAY_SCRIPT", () => {
   it("hides Atlassian Intelligence popups but not the controls the automation uses", async () => {
     document.body.innerHTML = '<div class="atlaskit-portal-container"></div>';
-    installAiOverlayHider(AI_OVERLAY);
+    // As the page runs it: a script string, with nothing from the bundler around it.
+    window.eval(AI_OVERLAY_SCRIPT);
     const container = document.querySelector(".atlaskit-portal-container")!;
     const add = (html: string, cls = "atlaskit-portal") => {
       const d = document.createElement("div");
@@ -29,5 +29,10 @@ describe("installAiOverlayHider", () => {
     await tick();
     expect(popup.style.display).toBe("");
     expect(popup.hasAttribute("data-n2c-hidden")).toBe(false);
+  });
+
+  it("is self-contained (no bundler helpers such as __name)", () => {
+    expect(AI_OVERLAY_SCRIPT).not.toMatch(/__name|__defProp|require\(|import /);
+    expect(() => new Function(AI_OVERLAY_SCRIPT)).not.toThrow();
   });
 });
