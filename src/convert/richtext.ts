@@ -1,5 +1,5 @@
 import type { RichText } from "../notion/model.js";
-import { type AdfMark, type AdfNode, link, text } from "./adf.js";
+import { type AdfMark, type AdfNode, link, text, webUrl } from "./adf.js";
 import type { ConvertContext } from "./context.js";
 import { extractNotionId } from "@notionhq/client";
 import { normalizeNotionId } from "../notion/ids.js";
@@ -121,7 +121,11 @@ function convertMention(rt: RichText, ctx: ConvertContext): AdfNode[] {
     }
     case "link_preview":
     case "link_mention":
-      return [{ type: "inlineCard", attrs: { url: m.link_preview?.url ?? rt.href ?? rt.plain_text } }];
+    {
+      const url = webUrl(m.link_preview?.url ?? rt.href ?? rt.plain_text);
+      // A card needs a web URL (Confluence refuses the page otherwise): keep anything else as text.
+      return url ? [{ type: "inlineCard", attrs: { url } }] : [text(rt.plain_text)];
+    }
     default:
       return [text(rt.plain_text, rt.href ? [link(rt.href)] : undefined)];
   }

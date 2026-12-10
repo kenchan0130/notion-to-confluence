@@ -251,3 +251,54 @@ describe("Notion AI meeting notes (transcription)", () => {
     expect(c.warnings.map((w) => w.kind)).toEqual(["degraded-nesting"]);
   });
 });
+
+describe("link cards", () => {
+  // Confluence rejects a whole page whose card has no valid URL.
+  it("drops an embed or bookmark nobody filled in, keeping its caption", () => {
+    const empty = convertPage([p(rt("before")), block("embed", { url: "", caption: [] })], ctx());
+    expect(empty.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "before" }] }]);
+    const captioned = convertPage([block("bookmark", { url: "", caption: [rt("see the doc")] })], ctx());
+    expect(captioned.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "see the doc" }] }]);
+  });
+
+  it("keeps a web URL as a card and shows any other URL as text", () => {
+    expect(convertPage([block("bookmark", { url: " https://example.com/doc ", caption: [] })], ctx()).content).toEqual([
+      { type: "blockCard", attrs: { url: "https://example.com/doc" } },
+    ]);
+    expect(convertPage([block("embed", { url: "notion://example", caption: [] })], ctx()).content).toEqual([
+      { type: "paragraph", content: [{ type: "text", text: "notion://example" }] },
+    ]);
+  });
+
+  it("keeps the caption of a card after it", () => {
+    expect(convertPage([block("bookmark", { url: "https://example.com/doc", caption: [rt("read first")] })], ctx()).content).toEqual([
+      { type: "blockCard", attrs: { url: "https://example.com/doc" } },
+      { type: "paragraph", content: [{ type: "text", text: "read first" }] },
+    ]);
+  });
+
+  it("keeps folding a task item past an empty bookmark, and a non-web URL as text", () => {
+    const d = convertPage([todo("task", false, [block("bookmark", { url: "", caption: [] }), block("embed", { url: "notion://example", caption: [] }), p(rt("note"))])], ctx());
+    expect(d.content).toHaveLength(1);
+    const item = d.content[0]!.content![0]!;
+    expect(item.type).toBe("taskItem");
+    expect(JSON.stringify(item)).toContain("notion://example");
+    expect(JSON.stringify(item)).toContain("note");
+    const cards: AdfNode[] = [];
+    walk(d, (n) => n.type === "inlineCard" && cards.push(n));
+    expect(cards).toEqual([]);
+  });
+
+  it("shows an external file with a non-web URL as text", () => {
+    const d = convertPage([block("image", { type: "external", external: { url: "ftp://example.com/a.png" }, caption: [] })], ctx());
+    expect(d.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "ftp://example.com/a.png" }] }]);
+  });
+
+  it("makes a link mention a card only for a web URL", () => {
+    const mention = (url: string) => ({ type: "mention", plain_text: url || "link", href: url || null, annotations: rt("x").annotations, mention: { type: "link_mention", link_mention: { href: url } } });
+    const card = convertPage([block("paragraph", { rich_text: [mention("https://example.com/a b")], color: "default" })], ctx());
+    expect(card.content[0]!.content).toEqual([{ type: "inlineCard", attrs: { url: "https://example.com/a%20b" } }]);
+    const plain = convertPage([block("paragraph", { rich_text: [mention("")], color: "default" })], ctx());
+    expect(plain.content[0]!.content).toEqual([{ type: "text", text: "link" }]);
+  });
+});
