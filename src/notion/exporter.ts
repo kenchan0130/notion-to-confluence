@@ -2,6 +2,8 @@ import writeFileAtomic from "write-file-atomic";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile, access } from "node:fs/promises";
 import { join, extname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import pRetry, { AbortError } from "p-retry";
 import { APIResponseError, type Client, iteratePaginatedAPI, isFullBlock, isFullPage } from "@notionhq/client";
 import type {
   ExportedBlock,
@@ -12,7 +14,7 @@ import type {
 } from "./model.js";
 import { plainText } from "./model.js";
 import { normalizeNotionId } from "./ids.js";
-import { isTransientNotionError } from "./client.js";
+import { isTransientNotionError, retryAfterMs } from "./client.js";
 import {
   childRefs,
   isUnchanged,
@@ -86,7 +88,7 @@ export class NotionExporter {
   ) {
     this.paths = exportPaths(opts.outDir);
     this.log = opts.log ?? (() => {});
-    this.download = opts.download ?? downloadFile;
+    this.download = opts.download ?? ((url, dest) => downloadFile(url, dest, { onRetry: (m) => this.log(`notion: ${m}`) }));
   }
 
   async run(rootIds: string[]): Promise<void> {
@@ -511,10 +513,75 @@ async function exists(p: string) {
   }
 }
 
-async function downloadFile(url: string, dest: string) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`download failed ${res.status}: ${dest}`);
-  await writeFileAtomic(dest, Buffer.from(await res.arrayBuffer()));
+/** Time allowed for one download attempt, body included; generous for large files. */
+const DOWNLOAD_ATTEMPT_TIMEOUT_MS = 5 * 60_000;
+
+/** Statuses of a file download worth another try; anything else (an expired URL's 403) is final. */
+const RETRIABLE_DOWNLOAD_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+
+class DownloadStatusError extends Error {
+  constructor(
+    readonly response: Response,
+    dest: string,
+  ) {
+    super(`download failed ${response.status}: ${dest}`);
+  }
+}
+
+/**
+ * Downloads a Notion-hosted file (a signed URL on Notion's file storage, outside the API client
+ * and its retries). Each attempt, body included, is cut off after `attemptTimeoutMs`; transient
+ * statuses, timeouts and dropped connections are retried with back-off (or the server's
+ * Retry-After). The URL expires about an hour after the page was read, which the retries stay
+ * well within.
+ */
+export async function downloadFile(
+  url: string,
+  dest: string,
+  opts: {
+    fetchFn?: typeof fetch;
+    retries?: number;
+    minTimeout?: number;
+    attemptTimeoutMs?: number;
+    onRetry?: (message: string) => void;
+  } = {},
+): Promise<void> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const maxTimeout = 30_000;
+  const body = await pRetry(
+    async () => {
+      const signal = AbortSignal.timeout(opts.attemptTimeoutMs ?? DOWNLOAD_ATTEMPT_TIMEOUT_MS);
+      const res = await fetchFn(url, { signal });
+      if (!res.ok) {
+        const error = new DownloadStatusError(res, dest);
+        // Not worth another try: fail at once.
+        if (!RETRIABLE_DOWNLOAD_STATUSES.has(res.status)) throw new AbortError(error);
+        throw error;
+      }
+      return Buffer.from(await res.arrayBuffer());
+    },
+    {
+      retries: opts.retries ?? 5,
+      minTimeout: opts.minTimeout ?? 1000,
+      maxTimeout,
+      shouldRetry: async ({ error, attemptNumber, retryDelay }) => {
+        const advised = error instanceof DownloadStatusError ? retryAfterMs(error.response) : undefined;
+        const extra = advised === undefined ? 0 : Math.max(0, Math.min(advised, maxTimeout) - retryDelay);
+        (opts.onRetry ?? ((m: string) => console.error(m)))(
+          `download of ${dest} failed (${describeError(error)}); retrying in ${Math.round((retryDelay + extra) / 1000)}s (attempt ${attemptNumber + 1})`,
+        );
+        if (extra) await sleep(extra);
+        return true;
+      },
+    },
+  );
+  await writeFileAtomic(dest, body);
+}
+
+/** Error message with the first cause's code, e.g. "fetch failed (ECONNRESET)". */
+function describeError(e: Error): string {
+  const code = (e.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? `${e.message} (${code})` : e.message;
 }
 
 function fileNameFromUrl(url: string): string {
