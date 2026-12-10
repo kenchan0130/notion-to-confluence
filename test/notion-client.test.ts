@@ -38,6 +38,13 @@ describe("retryTransient", () => {
     expect(inner).toHaveBeenCalledTimes(3);
   });
 
+  it("leaves a failed connect to the network gate", async () => {
+    const err = new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    await expect(retryTransient(inner, opts)("https://api.example.com/v1/pages")).rejects.toBe(err);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
   it("retries a dropped connection", async () => {
     const inner = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValueOnce(res(200));
     expect((await retryTransient(inner, opts)("https://api.example.com/v1/pages")).status).toBe(200);

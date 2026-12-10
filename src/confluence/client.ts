@@ -13,6 +13,7 @@ import {
 } from "confluence.js";
 import ky, { HTTPError, type KyInstance } from "ky";
 import pRetry from "p-retry";
+import { NetworkGate } from "../util/network-gate.js";
 import { AdaptiveRate } from "../util/adaptive-rate.js";
 import type { AdfDoc } from "../convert/adf.js";
 
@@ -41,6 +42,10 @@ export interface RestrictionSet {
 
 export interface ConfluenceClientOptions {
   requestsPerSecond?: number;
+  /** Longest pause for the site to answer again after a connection failure (see NetworkGate). */
+  networkMaxWaitMs?: number;
+  /** Replaces the reachability check of the network gate (tests). */
+  networkProbe?: () => Promise<boolean>;
   /** Injected for tests. */
   fetch?: typeof fetch;
   log?: (msg: string) => void;
@@ -118,7 +123,16 @@ export class ConfluenceClient {
     this.log = opts.log ?? ((m) => console.error(m));
     // Up to requestsPerSecond, slowed down while Confluence answers 429 (see AdaptiveRate).
     this.rate = new AdaptiveRate(opts.requestsPerSecond ?? 10);
-    const throttledFetch = this.rate.wrap(opts.fetch ?? fetch);
+    // While the site cannot be reached, every request waits for it instead of failing.
+    const gate = new NetworkGate({
+      probeUrl: `${baseUrl}/wiki/`,
+      name: "Confluence",
+      maxWaitMs: opts.networkMaxWaitMs ?? 30 * 60_000,
+      log: this.log,
+      ...(opts.networkProbe ? { probe: opts.networkProbe } : {}),
+    });
+    const rated = this.rate.wrap(opts.fetch ?? fetch);
+    const throttledFetch = gate.wrap(rated);
     const config = {
       host: baseUrl,
       auth: { type: "basic" as const, email, apiToken },
@@ -139,7 +153,8 @@ export class ConfluenceClient {
     this.v2Once = createV2Client({ ...config, retry: { maxAttempts: 1 } });
     this.http = ky.create({
       baseUrl,
-      fetch: throttledFetch,
+      // The per-attempt timeout is applied by the gate, so that it does not run while waiting.
+      fetch: gate.wrap(rated, { attemptTimeoutMs: 60_000 }),
       headers: { Authorization: `Basic ${Buffer.from(`${email}:${apiToken}`).toString("base64")}`, Accept: "application/json" },
       retry: {
         limit: 8,
@@ -148,7 +163,7 @@ export class ConfluenceClient {
         afterStatusCodes: [429, 503],
         maxRetryAfter: 120_000,
       },
-      timeout: 60_000,
+      timeout: false,
     });
   }
 

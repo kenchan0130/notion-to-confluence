@@ -329,6 +329,7 @@ See `n2c.config.example.json`. Main keys:
 | `authorMode` | `service-account` (default). `impersonate` is not implemented. |
 | `browser.*` | Browser automation: `backend`, `headless`, `chromeChannel`, `executablePath`, `lightpanda`, `concurrency`, `csvChunkRows`, `pasteChunkRows`. |
 | `sharing.*` | `n2c sharing-report`: `notionOrigin` (the page opened for the login, default `https://app.notion.com`; requests then go to whichever Notion host the window is on) and `principalMap` (Notion group/teamspace id or name, or `workspace` → Confluence group id). |
+| `network.maxWaitMinutes` | When Notion or Confluence cannot be reached, requests pause and wait up to this long (default 30) for it to answer again before they fail. |
 | `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id (for pages and databases alike). The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
 
 ## Throughput
@@ -339,7 +340,7 @@ See `n2c.config.example.json`. Main keys:
 
 ## Interrupted and failed runs
 
-Every command can be stopped (Ctrl+C, a crash, a closed terminal) and run again. An object that fails (an API error, a timeout) does not stop the others: `export` lists it in `out/notion/export-failures.json` and `import` in `out/import-report.json`, both exit with code 1, and running the same command again (`export --resume` for an export) retries just those.
+Every command can be stopped (Ctrl+C, a crash, a closed terminal) and run again. A lost network (Wi-Fi, VPN, sleep) does not fail objects one after another: when a request cannot connect, `export` and `import` pause every request, check the site every 15 seconds and go on when it answers, sending again the requests that never connected (they never reached the server). Requests that broke after they were sent are left to the usual retries. After `network.maxWaitMinutes` (30) without an answer, the waiting requests fail as below, and so do later ones that cannot connect (after one check each) until the site answers again. An object that fails (an API error, a timeout) does not stop the others: `export` lists it in `out/notion/export-failures.json` and `import` in `out/import-report.json`, both exit with code 1, and running the same command again (`export --resume` for an export) retries just those.
 
 Before an object counts as failed, `export` retries what may pass on a second try, with back-off (or the server's `Retry-After`): gateway errors from the proxy in front of the Notion API (502, 504, Cloudflare 520–524), 500 and 503 on POST requests such as data source queries, attempts that take longer than 60 seconds, and dropped connections. The Notion SDK itself retries 429 and 529, and 500 and 503 on GET. A page whose comments hit such an error fails as a whole, so it is fetched again instead of being kept without its comments; comments that fail for other reasons (a missing read-comments capability, a block deleted during the export) are skipped and logged.
 

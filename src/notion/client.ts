@@ -2,17 +2,24 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { APIErrorCode, Client, type Logger, RequestTimeoutError, UnknownHTTPResponseError, isNotionClientError } from "@notionhq/client";
 import pRetry from "p-retry";
 import { AdaptiveRate } from "../util/adaptive-rate.js";
+import { NetworkGate, isConnectError } from "../util/network-gate.js";
 
 /** Time allowed for one HTTP attempt; a slow attempt is cut off and retried. */
 const ATTEMPT_TIMEOUT_MS = 60_000;
 /** Time `retryTransient` may spend on one request, attempts and back-off included. */
 const RETRY_BUDGET_MS = 4 * 60_000;
+/** Longest pause for api.notion.com to answer again after a connection failure (see NetworkGate). */
+const DEFAULT_NETWORK_WAIT_MS = 30 * 60_000;
+
 /**
  * The SDK's timeout for one request. Its timer does not abort the fetch, it only stops waiting,
- * so it must outlast the whole retry budget, or it would leave retries running for no one.
+ * so it must outlast the whole retry budget and a network wait, or it would leave them running
+ * for no one. The budget is checked before each retry, so the last back-off (at most 30 s) and
+ * attempt can run past it.
  */
-// The budget is checked before each retry, so the last back-off (at most 30 s) and attempt can run past it.
-const SDK_TIMEOUT_MS = RETRY_BUDGET_MS + 30_000 + ATTEMPT_TIMEOUT_MS + 30_000;
+function sdkTimeoutMs(networkMaxWaitMs: number): number {
+  return networkMaxWaitMs + RETRY_BUDGET_MS + 30_000 + ATTEMPT_TIMEOUT_MS + 30_000;
+}
 
 /**
  * Notion client with a global, adaptive request pace (~3 req/s is Notion's average
@@ -23,18 +30,23 @@ export function createNotionClient(opts: {
   token: string;
   apiVersion: string;
   requestsPerSecond: number;
+  networkMaxWaitMs?: number;
   log?: (message: string) => void;
 }): Client {
+  const networkMaxWaitMs = opts.networkMaxWaitMs ?? DEFAULT_NETWORK_WAIT_MS;
   // Notion allows about 3 requests per second on average; slow down further on 429.
   // Each retry takes a slot of its own, so retries count against the pace.
-  const throttledFetch = retryTransient(new AdaptiveRate(opts.requestsPerSecond).wrap(fetch), {
+  const retried = retryTransient(new AdaptiveRate(opts.requestsPerSecond).wrap(fetch), {
     ...(opts.log ? { onRetry: (m: string) => opts.log!(`notion: ${m}`) } : {}),
   });
+  // Outside the retries, so that their attempt timeouts do not run while the network is down.
+  const gate = new NetworkGate({ probeUrl: "https://api.notion.com/v1/", name: "Notion", maxWaitMs: networkMaxWaitMs, ...(opts.log ? { log: opts.log } : {}) });
+  const throttledFetch = gate.wrap(retried);
   return new Client({
     auth: opts.token,
     notionVersion: opts.apiVersion,
     fetch: throttledFetch,
-    timeoutMs: SDK_TIMEOUT_MS,
+    timeoutMs: sdkTimeoutMs(networkMaxWaitMs),
     retry: { maxRetries: 8 },
     logger: quietTypeProbeLogger((level, message, extraInfo) => console.error(`@notionhq/client ${level}: ${message}`, extraInfo)),
   });
@@ -71,8 +83,8 @@ export function retryAfterMs(res: Response, now = Date.now()): number | undefine
 }
 
 /**
- * A fetch that retries transient gateway statuses, attempt timeouts and network errors with
- * exponential back-off (or the server's Retry-After). The export only reads, so retrying every
+ * A fetch that retries transient gateway statuses, attempt timeouts and network errors (but not
+ * failed connects, which the network gate handles) with exponential back-off (or the server's Retry-After). The export only reads, so retrying every
  * method is safe. When the retries run out, the last response is returned so the SDK reports it
  * as usual.
  */
@@ -104,6 +116,8 @@ export function retryTransient(
           // Called only while a retry can still follow (retries and time left, a retriable error).
           shouldRetry: async ({ error, attemptNumber, retryDelay }) => {
             if (outer?.aborted) return false;
+            // Not reaching the host at all is the network gate's job (it pauses every request).
+            if (isConnectError(error)) return false;
             const advised = error instanceof TransientStatusError ? retryAfterMs(error.response) : undefined;
             // p-retry waits retryDelay after this; top it up to what the server asked for.
             const extra = advised === undefined ? 0 : Math.max(0, Math.min(advised, maxTimeout) - retryDelay);

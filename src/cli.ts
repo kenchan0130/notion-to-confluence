@@ -83,7 +83,7 @@ async function confluenceClient(config: Config): Promise<ConfluenceClient> {
     await baseUrl(config),
     await setting(SETTINGS.confluenceEmail),
     await setting(SETTINGS.confluenceApiToken),
-    { requestsPerSecond: config.confluence.requestsPerSecond, log },
+    { requestsPerSecond: config.confluence.requestsPerSecond, networkMaxWaitMs: config.network.maxWaitMinutes * 60_000, log },
   );
 }
 
@@ -143,6 +143,7 @@ program
       token: await setting(SETTINGS.notionToken),
       apiVersion: config.notion.apiVersion,
       requestsPerSecond: config.notion.requestsPerSecond,
+      networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
       log,
     });
     await new NotionExporter(notion, { outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);

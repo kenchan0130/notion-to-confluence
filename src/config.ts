@@ -71,6 +71,15 @@ export const ConfigSchema = z.object({
    */
   emailDomainAliases: z.record(z.string(), z.array(z.string()).min(1)).default({}),
   restrictions: z.array(RestrictionRule).default([]),
+  network: z
+    .object({
+      /**
+       * When Notion or Confluence cannot be reached, requests pause and wait up to this long for
+       * it to answer again before failing.
+       */
+      maxWaitMinutes: z.number().positive().default(30),
+    })
+    .default({ maxWaitMinutes: 30 }),
   /**
    * Route parts of the Notion tree to other Confluence spaces (nearest rule wins, like
    * `restrictions`); everything else goes to confluence.spaceId. Give spaceId or spaceKey
