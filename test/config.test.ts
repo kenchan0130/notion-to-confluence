@@ -61,3 +61,11 @@ describe("resolveBaseUrl", () => {
     await expect(resolveBaseUrl(undefined, {}, undefined, noTty)).rejects.toThrow(/CONFLUENCE_BASE_URL/);
   });
 });
+
+describe("ConfigSchema", () => {
+  it("accepts a config without root ids yet (filled by `n2c roots --write`)", async () => {
+    const { ConfigSchema } = await import("../src/config.js");
+    const c = ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } });
+    expect(c.notion.rootIds).toEqual([]);
+  });
+});

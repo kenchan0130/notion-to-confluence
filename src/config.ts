@@ -22,8 +22,8 @@ export type RestrictionRule = z.infer<typeof RestrictionRule>;
 
 export const ConfigSchema = z.object({
   notion: z.object({
-    /** Root page or database ids to export. */
-    rootIds: z.array(z.string()).min(1),
+    /** Root page or database ids to export. Empty until set by hand or by `n2c roots --write`; export needs at least one. */
+    rootIds: z.array(z.string()).default([]),
     /** Pinned Notion-Version header. 2025-09-03 introduced data sources. */
     apiVersion: z.string().default("2025-09-03"),
     requestsPerSecond: z.number().positive().default(3),
