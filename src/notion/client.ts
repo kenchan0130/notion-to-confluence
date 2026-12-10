@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { APIErrorCode, Client, type Logger, RequestTimeoutError, UnknownHTTPResponseError, isNotionClientError } from "@notionhq/client";
 import pRetry from "p-retry";
 import { AdaptiveRate } from "../util/adaptive-rate.js";
-import { NetworkGate } from "../util/network-gate.js";
+import { NetworkGate, isConnectError } from "../util/network-gate.js";
 
 /** Time allowed for one HTTP attempt; a slow attempt is cut off and retried. */
 const ATTEMPT_TIMEOUT_MS = 60_000;
@@ -83,8 +83,8 @@ export function retryAfterMs(res: Response, now = Date.now()): number | undefine
 }
 
 /**
- * A fetch that retries transient gateway statuses, attempt timeouts and network errors with
- * exponential back-off (or the server's Retry-After). The export only reads, so retrying every
+ * A fetch that retries transient gateway statuses, attempt timeouts and network errors (but not
+ * failed connects, which the network gate handles) with exponential back-off (or the server's Retry-After). The export only reads, so retrying every
  * method is safe. When the retries run out, the last response is returned so the SDK reports it
  * as usual.
  */
@@ -116,6 +116,8 @@ export function retryTransient(
           // Called only while a retry can still follow (retries and time left, a retriable error).
           shouldRetry: async ({ error, attemptNumber, retryDelay }) => {
             if (outer?.aborted) return false;
+            // Not reaching the host at all is the network gate's job (it pauses every request).
+            if (isConnectError(error)) return false;
             const advised = error instanceof TransientStatusError ? retryAfterMs(error.response) : undefined;
             // p-retry waits retryDelay after this; top it up to what the server asked for.
             const extra = advised === undefined ? 0 : Math.max(0, Math.min(advised, maxTimeout) - retryDelay);

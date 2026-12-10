@@ -69,14 +69,70 @@ describe("NetworkGate", () => {
     expect(inner.mock.calls.length).toBeLessThan(10);
   });
 
-  it("does not resend a request that broke after it was sent, but checks the network", async () => {
-    const probe = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+  it("returns a request that broke after it was sent at once, and holds the next ones while checking", async () => {
+    let release!: (v: boolean) => void;
+    const probe = vi.fn<() => Promise<boolean>>().mockReturnValueOnce(new Promise((r) => (release = r))).mockResolvedValue(true);
     const { g } = gate(probe);
     const err = new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
-    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
-    await expect(g.wrap(inner)("https://example.com/", { method: "POST" })).rejects.toBe(err);
-    expect(inner).toHaveBeenCalledTimes(1);
+    const inner = vi.fn<typeof fetch>().mockRejectedValueOnce(err).mockResolvedValue(ok());
+    const f = g.wrap(inner);
+    await expect(f("https://example.com/", { method: "POST" })).rejects.toBe(err); // not held by the pending probe
     expect(probe).toHaveBeenCalledTimes(1);
+    const next = f("https://example.com/next");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(inner).toHaveBeenCalledTimes(1);
+    release(true);
+    expect((await next).status).toBe(200);
+  });
+
+  it("after giving up, fails the next connect failures after one probe until the host answers", async () => {
+    let t = 0;
+    let up = false;
+    const probe = vi.fn(async () => {
+      t += 1000;
+      return up;
+    });
+    const { g, logs } = gate(probe, { maxWaitMs: 3000, now: () => t });
+    const inner = vi.fn<typeof fetch>().mockImplementation(async () => {
+      if (!up) throw connectError();
+      return ok();
+    });
+    const f = g.wrap(inner);
+    await expect(f("https://example.com/1")).rejects.toThrow("fetch failed");
+    const probesAfterWait = probe.mock.calls.length;
+    await expect(f("https://example.com/2")).rejects.toThrow("fetch failed");
+    expect(probe.mock.calls.length).toBe(probesAfterWait + 1);
+    up = true;
+    expect((await f("https://example.com/3")).status).toBe(200);
+    expect(logs.some((m) => m.includes("still unreachable"))).toBe(true);
+  });
+
+  it("sends a fresh copy of a Request with a body on every attempt", async () => {
+    const { g } = gate(async () => true);
+    const bodies: string[] = [];
+    let calls = 0;
+    const inner: typeof fetch = async (input) => {
+      bodies.push(await (input as Request).text());
+      if (++calls === 1) throw connectError();
+      return ok();
+    };
+    const req = new Request("https://example.com/api", { method: "POST", body: JSON.stringify({ a: 1 }) });
+    expect((await g.wrap(inner)(req)).status).toBe(200);
+    expect(bodies).toEqual(['{"a":1}', '{"a":1}']);
+  });
+
+  it("keeps the signal of a Request when adding the attempt timeout", async () => {
+    const ctrl = new AbortController();
+    const { g } = gate(async () => true);
+    let seen: AbortSignal | undefined;
+    const inner: typeof fetch = async (_input, init) => {
+      seen = init?.signal ?? undefined;
+      return ok();
+    };
+    await g.wrap(inner, { attemptTimeoutMs: 60_000 })(new Request("https://example.com/", { signal: ctrl.signal }));
+    expect(seen?.aborted).toBe(false);
+    ctrl.abort();
+    expect(seen?.aborted).toBe(true);
   });
 
   it("passes other errors and answers through untouched", async () => {

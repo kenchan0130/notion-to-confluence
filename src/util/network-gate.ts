@@ -63,6 +63,11 @@ export interface NetworkGateOptions {
  */
 export class NetworkGate {
   private outage?: Promise<boolean>;
+  /**
+   * Set when a wait ran out. Until a probe succeeds again, a connect failure costs one probe
+   * instead of a new wait, so a long outage fails objects quickly rather than one per wait.
+   */
+  private gaveUp = false;
   private readonly now: () => number;
 
   constructor(private readonly opts: NetworkGateOptions) {
@@ -74,7 +79,7 @@ export class NetworkGate {
   }
 
   private async probe(): Promise<boolean> {
-    if (this.opts.probe) return this.opts.probe();
+    if (this.opts.probe) return this.opts.probe().catch(() => false);
     try {
       await fetch(this.opts.probeUrl, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(10_000) });
       return true;
@@ -88,22 +93,26 @@ export class NetworkGate {
     this.outage ??= (async () => {
       const started = this.now();
       const interval = this.opts.probeIntervalMs ?? 15_000;
+      const maxMin = Math.round(this.opts.maxWaitMs / 60_000);
       let announced = false;
       try {
         for (;;) {
           if (await this.probe()) {
-            if (announced) this.log(`network: ${this.opts.name} answers again after ${Math.round((this.now() - started) / 1000)}s; resuming`);
+            if (announced || this.gaveUp) this.log(`network: ${this.opts.name} answers again after ${Math.round((this.now() - started) / 1000)}s; resuming`);
+            this.gaveUp = false;
             return true;
           }
+          if (this.gaveUp) return false;
           if (!announced) {
-            this.log(
-              `network: cannot reach ${this.opts.name} (${codeOf(cause)}); pausing requests until it answers ` +
-                `(up to ${Math.round(this.opts.maxWaitMs / 60_000)} min)`,
-            );
+            this.log(`network: cannot reach ${this.opts.name} (${codeOf(cause)}); pausing requests until it answers (up to ${maxMin} min)`);
             announced = true;
           }
           if (this.now() - started >= this.opts.maxWaitMs) {
-            this.log(`network: ${this.opts.name} still unreachable after ${Math.round(this.opts.maxWaitMs / 60_000)} min; failing the waiting requests`);
+            this.log(
+              `network: ${this.opts.name} still unreachable after ${maxMin} min; failing the waiting requests ` +
+                "(and the next ones at once, until it answers again)",
+            );
+            this.gaveUp = true;
             return false;
           }
           await sleep(interval);
@@ -121,6 +130,10 @@ export class NetworkGate {
    */
   wrap(fetchFn: typeof fetch, wrapOpts: { attemptTimeoutMs?: number } = {}): typeof fetch {
     return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      // A Request's body can be read once: every attempt sends a copy of the untouched original.
+      const original = input instanceof Request ? input : undefined;
+      const callerSignals = [original?.signal, init?.signal].filter((x): x is AbortSignal => !!x);
+      const callerAborted = () => callerSignals.some((x) => x.aborted);
       // This request's own limit too: the host may answer the probe while this request still
       // cannot connect, and that must neither loop for ever nor resend without a pause.
       let firstFailure: number | undefined;
@@ -128,11 +141,14 @@ export class NetworkGate {
         // Do not add to the failures while a wait is on.
         if (this.outage) await this.outage;
         try {
-          const timeout = wrapOpts.attemptTimeoutMs === undefined ? undefined : AbortSignal.timeout(wrapOpts.attemptTimeoutMs);
-          const signal = timeout && init?.signal ? AbortSignal.any([init.signal, timeout]) : (timeout ?? init?.signal);
-          return await fetchFn(input, signal ? { ...init, signal } : init);
+          const signals = [...callerSignals];
+          if (wrapOpts.attemptTimeoutMs !== undefined) signals.push(AbortSignal.timeout(wrapOpts.attemptTimeoutMs));
+          const attempt = original ? original.clone() : input;
+          // Given in init, the signal replaces the Request's own, so it includes it.
+          const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+          return await fetchFn(attempt, signal ? { ...init, signal } : init);
         } catch (e) {
-          if (init?.signal?.aborted) throw e;
+          if (callerAborted()) throw e;
           if (isConnectError(e)) {
             const now = this.now();
             if (firstFailure === undefined) firstFailure = now;
@@ -143,8 +159,9 @@ export class NetworkGate {
             if (await this.waitForHost(e)) continue;
             throw e;
           }
-          // Possibly received: leave the retry to the caller, but hold the requests after it.
-          if (isNetworkError(e)) await this.waitForHost(e);
+          // Possibly received: the caller decides about a retry, and gets the error now. The
+          // check runs on, so that the requests after it wait if the network is really gone.
+          if (isNetworkError(e)) void this.waitForHost(e);
           throw e;
         }
       }

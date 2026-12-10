@@ -44,6 +44,8 @@ export interface ConfluenceClientOptions {
   requestsPerSecond?: number;
   /** Longest pause for the site to answer again after a connection failure (see NetworkGate). */
   networkMaxWaitMs?: number;
+  /** Replaces the reachability check of the network gate (tests). */
+  networkProbe?: () => Promise<boolean>;
   /** Injected for tests. */
   fetch?: typeof fetch;
   log?: (msg: string) => void;
@@ -127,7 +129,7 @@ export class ConfluenceClient {
       name: "Confluence",
       maxWaitMs: opts.networkMaxWaitMs ?? 30 * 60_000,
       log: this.log,
-      ...(opts.fetch ? { probe: async () => true } : {}),
+      ...(opts.networkProbe ? { probe: opts.networkProbe } : {}),
     });
     const rated = this.rate.wrap(opts.fetch ?? fetch);
     const throttledFetch = gate.wrap(rated);
