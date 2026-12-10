@@ -23,9 +23,8 @@ type SearchResult = {
 
 /**
  * The top-level pages and databases among what is shared with the integration: those whose
- * parent is the workspace. Pages at the top of a teamspace (its sidebar) have a workspace
- * parent in the API too. TODO(verify): checked against the API reference, not yet on a live
- * teamspace.
+ * parent is the workspace. Pages and databases at the top of a teamspace (its sidebar) have a
+ * workspace parent in the API too (checked on a live teamspace 2026-12-10).
  */
 export async function listTopLevel(notion: Client): Promise<TopLevelObject[]> {
   const out: TopLevelObject[] = [];
