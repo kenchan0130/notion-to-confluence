@@ -33,7 +33,7 @@ export async function openNotionSession(opts: {
       }
       await page.waitForTimeout(3000);
     }
-    opts.log("Notion login detected; reading sharing settings…");
+    opts.log("Notion login detected; reading records…");
     return { source, close };
   } catch (e) {
     await close();
