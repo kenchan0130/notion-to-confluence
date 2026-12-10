@@ -220,3 +220,34 @@ describe("nesting that ADF does not allow directly", () => {
     expect(valid(d)).toEqual([]);
   });
 });
+
+describe("Notion AI meeting notes (transcription)", () => {
+  it("keeps the title and each section as a toggle", () => {
+    const c = ctx();
+    const summary = block("paragraph", { rich_text: [] }, [p(rt("decided X"))]);
+    const notes = block("paragraph", { rich_text: [] });
+    const transcript = block("paragraph", { rich_text: [] }, [p(rt("hello"))]);
+    const t = block(
+      "transcription",
+      { title: [rt("Weekly")], status: "notes_ready", children: { summary_block_id: summary.id, notes_block_id: notes.id, transcript_block_id: transcript.id } },
+      [summary, notes, transcript],
+    );
+    const d = convertPage([t], c);
+    expect(d.content.map((n) => n.type)).toEqual(["paragraph", "expand", "expand"]);
+    expect(d.content.slice(1).map((n) => n.attrs!.title)).toEqual(["Summary", "Transcript"]);
+    expect(JSON.stringify(d)).toContain("decided X");
+    expect(c.warnings).toEqual([]);
+  });
+
+  it("unfolds the sections inside a list item and names unknown sections by position", () => {
+    const c = ctx();
+    const section = block("paragraph", { rich_text: [] }, [p(rt("text"))]);
+    const t = block("transcription", { title: [rt("Weekly")], children: {} }, [section]);
+    const d = convertPage([bullet("a", [t])], c);
+    const json = JSON.stringify(d);
+    expect(json).toContain("Section 1");
+    expect(json).toContain("text");
+    expect(json).not.toContain('"expand"');
+    expect(c.warnings.map((w) => w.kind)).toEqual(["degraded-nesting"]);
+  });
+});

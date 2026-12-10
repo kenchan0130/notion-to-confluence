@@ -26,6 +26,13 @@ const R1 = id(20);
 const T = "2026-01-01T00:00:00.000Z";
 const hex = (x: string) => x.replace(/-/g, "");
 
+const bulletWith = (child: ExportedBlock): ExportedBlock => ({
+  id: id(40),
+  type: "bulleted_list_item",
+  has_children: true,
+  bulleted_list_item: { rich_text: [] },
+  _children: [child],
+});
 const dbBlock = (dbId: string): ExportedBlock => ({ id: dbId, type: "child_database", has_children: false, child_database: { title: "" } });
 
 describe("export of linked database views", () => {
@@ -199,6 +206,13 @@ describe("plan and conversion of linked views", () => {
     expect(json).toContain(`https://www.example.com/${U}`);
     expect(json).toContain(`https://www.notion.so/${hex(X)}`);
     expect(ctx.warnings.map((w) => w.blockId)).toEqual([U, W]);
+
+    // In a list item a panel is not allowed: the note is a paragraph, with the same links.
+    const inList = createContext({ pageId: P, resolveDatabase: (x) => ({ url: `https://example.com/db/${x}`, isInline: true }), linkedView: (x) => s.linkedViewLinks(x) });
+    const listDoc = convertPage([{ ...bulletWith(dbBlock(V)) }], inList);
+    expect(JSON.stringify(listDoc)).not.toContain('"panel"');
+    expect(JSON.stringify(listDoc)).toContain("A Notion database view was here");
+    expect(inList.warnings).toEqual([]);
 
     // The source is being migrated but has no Confluence database (its create failed): no claim
     // that it is outside the migration.

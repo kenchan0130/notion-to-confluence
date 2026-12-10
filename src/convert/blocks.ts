@@ -96,6 +96,8 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       return columnsNode(b, ctx, container);
     case "synced_block":
       return children(b, ctx, container);
+    case "transcription":
+      return transcriptionNodes(b, ctx, container);
     case "table_of_contents":
       return [macro("toc", {}, "Table of Contents")];
     case "breadcrumb":
@@ -119,12 +121,12 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       if (db) {
         const shown = db.isInline ? databaseEmbed(db.url) : paragraph([{ type: "inlineCard", attrs: { url: db.url } }]);
         // A linked view shows its source database; say so, since its filters and sorts are gone.
-        return view ? [linkedViewNote(view, { url: db.url, ...(db.title ? { title: db.title } : {}) }), shown] : [shown];
+        return view ? [linkedViewNote(view, container, { url: db.url, ...(db.title ? { title: db.title } : {}) }), shown] : [shown];
       }
       // A source that is part of the migration but has no Confluence database (yet): say so plainly.
       if (view && !view.sourceExported) {
         ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `linked database view; its source database is not migrated: ${title || b.id}` });
-        return [linkedViewNote(view)];
+        return [linkedViewNote(view, container)];
       }
       ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `database not migrated: ${title || b.id}` });
       return [paragraph([text(`🗂 ${title || b.id}`)])];
@@ -156,11 +158,18 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
   }
 }
 
+/** Containers a panel may go into; elsewhere (list items, quotes, callouts) a note is a plain paragraph. */
+const PANEL_CONTAINERS = new Set<Container>(["doc", "layoutColumn", "expand", "nestedExpand", "tableCell"]);
+
 /**
  * What a reader needs where a Notion linked database view was: that it was a view, where its
  * data now is (the migrated database), and the view itself in Notion.
  */
-function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean }, migrated?: { url: string; title?: string }): AdfNode {
+function linkedViewNote(
+  view: { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean },
+  container: Container,
+  migrated?: { url: string; title?: string },
+): AdfNode {
   const content: AdfNode[] = migrated
     ? [
         text("A Notion database view was here. It shows the database "),
@@ -173,7 +182,33 @@ function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string; sou
         text("Open the view in Notion", [link(view.notionUrl)]),
         ...(view.sourceNotionUrl ? [text(" · "), text("the database in Notion", [link(view.sourceNotionUrl)])] : []),
       ];
+  if (!PANEL_CONTAINERS.has(container)) return paragraph([text(migrated ? "🗂 " : "⚠️ "), ...content]);
   return { type: "panel", attrs: { panelType: migrated ? "info" : "warning" }, content: [paragraph(content)] };
+}
+
+/**
+ * Notion AI meeting notes: a title, then the summary, notes and transcript sections (each a
+ * block whose children hold the text). Each section becomes a toggle; inside a container where
+ * a toggle cannot go, `expandNode` shows it unfolded. An empty section is left out.
+ * The payload (`title`, `children.summary_block_id` / `notes_block_id` / `transcript_block_id`)
+ * was observed in a real export; a section it does not name is titled by its position.
+ */
+function transcriptionNodes(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
+  const p = payload(b) as Payload & { title?: RichText[]; children?: Record<string, string> };
+  const names: Record<string, string> = {};
+  for (const [key, id] of Object.entries(p.children ?? {})) {
+    const label = key === "summary_block_id" ? "Summary" : key === "notes_block_id" ? "Notes" : key === "transcript_block_id" ? "Transcript" : undefined;
+    if (label && typeof id === "string") names[id.replace(/-/g, "")] = label;
+  }
+  const title = plainText(p.title);
+  const out: AdfNode[] = [paragraph([text(`🎙 ${title || "AI meeting notes"}`, [{ type: "strong" }])])];
+  for (const [i, section] of (b._children ?? []).entries()) {
+    const label = names[section.id.replace(/-/g, "")] || plainText(payload(section).rich_text) || `Section ${i + 1}`;
+    // The section's own text is empty; its content is in its children.
+    if (!section._children?.length) continue;
+    out.push(...expandNode(label, section, ctx, container));
+  }
+  return out;
 }
 
 function convertList(type: string, items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
