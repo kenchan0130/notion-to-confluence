@@ -12,6 +12,19 @@
 /** The database app runs in a same-origin iframe. Verified. */
 export const DB_IFRAME = 'iframe[src*="databases/standalone"]';
 
+/**
+ * Atlassian Intelligence (AI) popups, shown on Premium sites to a browser that has not seen them
+ * yet. One covered the grid header and blocked every click of the first run on such a site
+ * (2026-12-10: "<span>Atlassian Intelligence (AI)</span> from <div class=atlaskit-portal-container>
+ * subtree intercepts pointer events"). They are hidden: a portal that mentions it, unless it holds
+ * a menu, a list or the field name input, which the automation itself opens.
+ */
+export const AI_OVERLAY = {
+  portal: ".atlaskit-portal",
+  text: "Atlassian Intelligence",
+  keep: '[role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [data-testid="field-menu-name-input"]',
+} as const;
+
 /** Accessible-name / text matchers (Japanese UI | English UI). */
 export const L = {
   // ----- "+" add-field menu (labels verified in the ja UI) -----

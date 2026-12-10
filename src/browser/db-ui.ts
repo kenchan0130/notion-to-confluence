@@ -1,6 +1,6 @@
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 import type { FieldPlan } from "../db/schema.js";
-import { CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
+import { AI_OVERLAY, CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
 
 /**
  * Drives the Confluence Databases UI for the parts that have no API:
@@ -27,6 +27,7 @@ export class DatabaseUi {
     if (!handle) throw new Error("database iframe did not load");
     const ui = new DatabaseUi(page, page.frameLocator(DB_IFRAME), handle);
     await ui.frame.locator(GRID.grid).first().waitFor({ timeout: timeoutMs });
+    await Promise.all([hideAiOverlays(handle), hideAiOverlays(page.mainFrame())]);
     return ui;
   }
 
@@ -408,4 +409,27 @@ function cssEscape(s: string) {
 
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Keeps Atlassian Intelligence popups (see AI_OVERLAY) hidden in a document for as long as it
+ * lives: they can appear after the grid, and they intercept clicks on it. Installed once per
+ * document.
+ */
+async function hideAiOverlays(frame: Frame) {
+  await frame
+    .evaluate(({ portal, text, keep }) => {
+      const w = window as unknown as { __n2cAiOverlays?: boolean };
+      if (w.__n2cAiOverlays) return;
+      w.__n2cAiOverlays = true;
+      const sweep = () => {
+        for (const el of document.querySelectorAll<HTMLElement>(portal)) {
+          if (el.style.display === "none" || !el.textContent?.includes(text) || el.querySelector(keep)) continue;
+          el.style.display = "none";
+        }
+      };
+      sweep();
+      new MutationObserver(sweep).observe(document.body, { childList: true, subtree: true });
+    }, AI_OVERLAY)
+    .catch(() => undefined); // best effort: a document that navigated away needs nothing
 }
