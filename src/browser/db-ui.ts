@@ -435,6 +435,8 @@ async function hideAiOverlays(page: Page) {
  * Runs in the browser: hides matching portals on every DOM change, once per document. Plain
  * JavaScript in a string, not a function: tsx (esbuild keepNames) wraps named functions in
  * `__name(...)`, which does not exist in the page ("ReferenceError: __name is not defined").
+ * Keep it a single expression starting with `(function`: frame.evaluate runs a string as an
+ * expression, so nothing (no comment, no "use strict") may come before it.
  */
 export const AI_OVERLAY_SCRIPT = `(function (cfg) {
   if (window.__n2cAiOverlays) return;

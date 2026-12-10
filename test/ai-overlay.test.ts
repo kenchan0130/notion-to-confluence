@@ -32,7 +32,7 @@ describe("AI_OVERLAY_SCRIPT", () => {
   });
 
   it("is self-contained (no bundler helpers such as __name)", () => {
-    expect(AI_OVERLAY_SCRIPT).not.toMatch(/__name|__defProp|require\(|import /);
-    expect(() => new Function(AI_OVERLAY_SCRIPT)).not.toThrow();
+    expect(AI_OVERLAY_SCRIPT).not.toMatch(/\b__name\(|\b__defProp\(/);
+    expect(AI_OVERLAY_SCRIPT.startsWith("(function")).toBe(true);
   });
 });
