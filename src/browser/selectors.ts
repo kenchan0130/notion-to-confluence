@@ -16,13 +16,15 @@ export const DB_IFRAME = 'iframe[src*="databases/standalone"]';
  * Atlassian Intelligence (AI) popups, shown on Premium sites to a browser that has not seen them
  * yet. One covered the grid header and blocked every click of the first run on such a site
  * (2026-12-10: "<span>Atlassian Intelligence (AI)</span> from <div class=atlaskit-portal-container>
- * subtree intercepts pointer events"). They are hidden: a portal that mentions it, unless it holds
- * a menu, a list or the field name input, which the automation itself opens.
+ * subtree intercepts pointer events"; the brand name stays in English in the Japanese UI).
+ * A portal that mentions it is hidden unless it holds a control the automation itself uses
+ * (inputs, menus, lists, the add-field menu, the CSV import preview), and shown again if it
+ * later does. TODO(verify): the popup itself has not been seen, only Playwright's report.
  */
 export const AI_OVERLAY = {
-  portal: ".atlaskit-portal",
+  portals: ".atlaskit-portal, .atlaskit-portal-container > *",
   text: "Atlassian Intelligence",
-  keep: '[role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [data-testid="field-menu-name-input"]',
+  keep: 'input, textarea, select, [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [data-testid^="add-field-menu-"], [data-testid="import-preview-body"]',
 } as const;
 
 /** Accessible-name / text matchers (Japanese UI | English UI). */

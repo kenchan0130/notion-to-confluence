@@ -179,7 +179,11 @@ export class DatabaseMigrator {
   }
 
   private fail(job: DbJob, e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+    let msg = e instanceof Error ? e.message : String(e);
+    // The database read API answers 404 on sites where it is not available (seen on Standard),
+    // and for a while on databases nobody has opened in a browser yet.
+    if (/\b404\b.*\/databases\/\d+\/(fields|entries)/.test(msg))
+      msg += " (the database read API is not available for it: it needs Confluence Premium, and a new database may need to be opened once in a browser first; see README Limitations)";
     this.report(job).error = msg;
     this.d.log(`database "${job.db.title}" failed: ${msg}`);
   }

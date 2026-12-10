@@ -27,7 +27,7 @@ export class DatabaseUi {
     if (!handle) throw new Error("database iframe did not load");
     const ui = new DatabaseUi(page, page.frameLocator(DB_IFRAME), handle);
     await ui.frame.locator(GRID.grid).first().waitFor({ timeout: timeoutMs });
-    await Promise.all([hideAiOverlays(handle), hideAiOverlays(page.mainFrame())]);
+    await hideAiOverlays(page);
     return ui;
   }
 
@@ -412,24 +412,48 @@ function escapeRe(s: string) {
 }
 
 /**
- * Keeps Atlassian Intelligence popups (see AI_OVERLAY) hidden in a document for as long as it
- * lives: they can appear after the grid, and they intercept clicks on it. Installed once per
- * document.
+ * Keeps Atlassian Intelligence popups (see AI_OVERLAY) hidden: they can appear after the grid,
+ * and they intercept clicks on it. Installed in every document of the page, now and after any
+ * reload or navigation (an init script runs in every frame), once per page.
  */
-async function hideAiOverlays(frame: Frame) {
-  await frame
-    .evaluate(({ portal, text, keep }) => {
-      const w = window as unknown as { __n2cAiOverlays?: boolean };
-      if (w.__n2cAiOverlays) return;
-      w.__n2cAiOverlays = true;
-      const sweep = () => {
-        for (const el of document.querySelectorAll<HTMLElement>(portal)) {
-          if (el.style.display === "none" || !el.textContent?.includes(text) || el.querySelector(keep)) continue;
-          el.style.display = "none";
-        }
-      };
-      sweep();
-      new MutationObserver(sweep).observe(document.body, { childList: true, subtree: true });
-    }, AI_OVERLAY)
-    .catch(() => undefined); // best effort: a document that navigated away needs nothing
+const aiOverlayPages = new WeakSet<Page>();
+async function hideAiOverlays(page: Page) {
+  if (!aiOverlayPages.has(page)) {
+    aiOverlayPages.add(page);
+    await page.addInitScript(installAiOverlayHider, AI_OVERLAY);
+  }
+  // Documents that exist already did not run the init script.
+  for (const frame of page.frames()) {
+    await frame.evaluate(installAiOverlayHider, AI_OVERLAY).catch((e: unknown) => {
+      // A frame that navigated or went away meanwhile gets the init script instead.
+      if (!/Execution context was destroyed|Frame was detached|Target (page, context or browser )?(has been )?closed/i.test(String(e))) throw e;
+    });
+  }
+}
+
+/** Runs in the browser: hides matching portals on every DOM change, once per document. */
+export function installAiOverlayHider({ portals, text, keep }: { portals: string; text: string; keep: string }) {
+  const w = window as unknown as { __n2cAiOverlays?: boolean };
+  if (w.__n2cAiOverlays) return;
+  w.__n2cAiOverlays = true;
+  const mark = "data-n2c-hidden";
+  const sweep = () => {
+    for (const el of document.querySelectorAll<HTMLElement>(portals)) {
+      const ai = !!el.textContent?.includes(text) && !el.querySelector(keep);
+      if (ai && !el.hasAttribute(mark)) {
+        el.setAttribute(mark, el.style.display);
+        el.style.display = "none";
+      } else if (!ai && el.hasAttribute(mark)) {
+        // Reused for something the automation needs: show it again.
+        el.style.display = el.getAttribute(mark) ?? "";
+        el.removeAttribute(mark);
+      }
+    }
+  };
+  const start = () => {
+    sweep();
+    new MutationObserver(sweep).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
 }
