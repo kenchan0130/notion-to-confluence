@@ -34,7 +34,7 @@ export interface ConvertContext {
    * For a linked database view: its Notion URL, and the Notion URL of the database it shows
    * when known. Used to tell readers what was there and how to reach it.
    */
-  linkedView?(notionId: string): { notionUrl: string; sourceNotionUrl?: string } | undefined;
+  linkedView?(notionId: string): { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean } | undefined;
   /** Downloaded file -> uploaded attachment. */
   resolveMedia(block: ExportedBlock): ResolvedMedia | undefined;
   warn(w: Omit<ConvertWarning, "pageId">): void;

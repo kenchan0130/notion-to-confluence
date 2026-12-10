@@ -90,15 +90,18 @@ export class ExportStore {
     for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId)) v.sourceId = undefined;
   }
 
-  /** Notion URLs of a linked view and of the database it shows (when known), for notes in pages. */
-  linkedViewLinks(id: string): { notionUrl: string; sourceNotionUrl?: string } | undefined {
+  /**
+   * Notion URLs of a linked view and of the database it shows (when known), for notes in pages.
+   * `sourceExported`: that database is in the export, so it is being migrated.
+   */
+  linkedViewLinks(id: string): { notionUrl: string; sourceNotionUrl?: string; sourceExported: boolean } | undefined {
     const v = this.linkedViews.get(normalizeNotionId(id));
     if (!v) return undefined;
     const source = v.view.linkedView?.sourceDatabaseId;
-    const hex = (x: string) => x.replace(/-/g, "");
-    // The source's URL in the same form as the view's (www.notion.so/<id> or app.notion.com/p/<id>).
-    const sourceNotionUrl = source && v.view.url.includes(hex(v.view.id)) ? v.view.url.replace(hex(v.view.id), hex(source)) : undefined;
-    return { notionUrl: v.view.url, ...(sourceNotionUrl ? { sourceNotionUrl } : {}) };
+    const exported = source ? this.databases.get(source) : undefined;
+    // Notion opens any object by its bare id; the exported database has its own URL.
+    const sourceNotionUrl = exported?.url || (source ? `https://www.notion.so/${source.replace(/-/g, "")}` : undefined);
+    return { notionUrl: v.view.url, ...(sourceNotionUrl ? { sourceNotionUrl } : {}), sourceExported: !!exported };
   }
 
   /**

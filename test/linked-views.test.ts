@@ -194,6 +194,13 @@ describe("plan and conversion of linked views", () => {
     expect(json).toContain(`https://www.notion.so/${hex(X)}`);
     expect(ctx.warnings.map((w) => w.blockId)).toEqual([U, W]);
 
+    // The source is being migrated but has no Confluence database (its create failed): no claim
+    // that it is outside the migration.
+    const failed = createContext({ pageId: P, resolveDatabase: () => undefined, linkedView: (x) => s.linkedViewLinks(x) });
+    const out = JSON.stringify(convertPage([dbBlock(V)], failed));
+    expect(out).not.toContain("could not be migrated");
+    expect(failed.warnings).toEqual([expect.objectContaining({ blockId: V, message: expect.stringContaining("database not migrated") })]);
+
     const dir = await mkdtemp(join(tmpdir(), "n2c-views-plan-"));
     const config = ConfigSchema.parse({ notion: { rootIds: [P] }, confluence: { spaceId: "S" }, outDir: dir, statePath: join(dir, "state.json") });
     const r = buildPlan(s, await MigrationState.load(config.statePath), UserDirectory.fromSources([]), config);

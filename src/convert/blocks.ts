@@ -121,7 +121,8 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
         // A linked view shows its source database; say so, since its filters and sorts are gone.
         return view ? [linkedViewNote(view, { url: db.url, ...(db.title ? { title: db.title } : {}) }), shown] : [shown];
       }
-      if (view) {
+      // A source that is part of the migration but has no Confluence database (yet): say so plainly.
+      if (view && !view.sourceExported) {
         ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `linked database view; its source database is not migrated: ${title || b.id}` });
         return [linkedViewNote(view)];
       }
@@ -159,11 +160,11 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
  * What a reader needs where a Notion linked database view was: that it was a view, where its
  * data now is (the migrated database), and the view itself in Notion.
  */
-function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string }, migrated?: { url: string; title?: string }): AdfNode {
+function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean }, migrated?: { url: string; title?: string }): AdfNode {
   const content: AdfNode[] = migrated
     ? [
         text("A Notion database view was here. It shows the database "),
-        text(migrated.title ?? "below", [link(migrated.url)]),
+        text(migrated.title || "the migrated database", [link(migrated.url)]),
         text(" without the view's filters and sorts. "),
         text("Open the view in Notion", [link(view.notionUrl)]),
       ]
