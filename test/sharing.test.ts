@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedPage } from "../src/notion/model.js";
 import { UserDirectory } from "../src/users.js";
-import { DumpRecordSource, notionOrigin, recordsFromResponse, type NotionRecord, type RecordPointer, type RecordSource } from "../src/sharing/records.js";
+import { BrowserRecordSource, DumpRecordSource, isNavigationError, notionOrigin, recordsFromResponse, type NotionRecord, type RecordPointer, type RecordSource } from "../src/sharing/records.js";
 import { loadSharingRecords, parsePermission, sharingOf } from "../src/sharing/sharing.js";
 import { buildSharingRows, CONCERNS, sharingCsv, sharingSummary } from "../src/sharing/report.js";
 
@@ -199,5 +199,29 @@ describe("notionOrigin", () => {
     expect(notionOrigin("https://accounts.example.com/login")).toBeUndefined();
     expect(notionOrigin("https://notion.so.example.com/")).toBeUndefined();
     expect(notionOrigin("about:blank")).toBeUndefined();
+  });
+});
+
+describe("BrowserRecordSource", () => {
+  it("tries again when the Notion app navigates during a read", async () => {
+    let calls = 0;
+    const page = {
+      evaluate: async () => {
+        if (++calls === 1) throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");
+        return { status: 200, json: { recordMap: { block: { "00000000-0000-0000-0000-000000000001": { value: { id: "00000000-0000-0000-0000-000000000001" } } } } } };
+      },
+      waitForLoadState: async () => undefined,
+      waitForTimeout: async () => undefined,
+      url: () => "https://app.notion.com/",
+    };
+    const src = new BrowserRecordSource(page as never, "https://www.notion.so", undefined, 100);
+    const got = await src.fetch([{ table: "block", id: "00000000-0000-0000-0000-000000000001" }]);
+    expect(got.map((r) => r.id)).toEqual(["00000000-0000-0000-0000-000000000001"]);
+    expect(calls).toBe(2);
+  });
+
+  it("tells navigation errors from others", () => {
+    expect(isNavigationError(new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation"))).toBe(true);
+    expect(isNavigationError(new Error("Notion /api/v3/syncRecordValues answered 401"))).toBe(false);
   });
 });

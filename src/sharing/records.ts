@@ -74,6 +74,21 @@ export class BrowserRecordSource implements RecordSource {
   }
 
   private async post(path: string, body: unknown): Promise<unknown> {
+    // Right after the login the Notion app still navigates (to the workspace, between hosts),
+    // which destroys the page's context under a running evaluate: wait for it and try again.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.postOnce(path, body);
+      } catch (e) {
+        if (attempt >= 5 || !isNavigationError(e)) throw e;
+        await this.page.waitForLoadState("load").catch(() => undefined);
+        await this.page.waitForTimeout(1000 * attempt);
+        this.origin = notionOrigin(this.page.url()) ?? this.origin;
+      }
+    }
+  }
+
+  private async postOnce(path: string, body: unknown): Promise<unknown> {
     const r = await this.page.evaluate(
       async ({ url, body }) => {
         const res = await fetch(url, {
@@ -155,6 +170,12 @@ export class DumpRecordSource implements RecordSource {
   async fetch(pointers: RecordPointer[]): Promise<NotionRecord[]> {
     return pointers.map((p) => this.records.get(`${p.table}:${normalizeNotionId(p.id)}`)).filter((r): r is NotionRecord => !!r);
   }
+}
+
+/** Playwright's errors for an evaluate cut off by a navigation of the page. */
+export function isNavigationError(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  return /Execution context was destroyed|Cannot find context with specified id|because of a navigation/i.test(m);
 }
 
 /** The origin of a Notion app URL (a host under notion.so or notion.com), or undefined. */
