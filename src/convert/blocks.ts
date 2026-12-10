@@ -105,7 +105,7 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
     case "bookmark":
     case "embed":
     case "link_preview":
-      return [{ type: "blockCard", attrs: { url: String(p.url ?? "") } }];
+      return linkCardNodes(b, ctx);
     case "image":
     case "file":
     case "pdf":
@@ -225,6 +225,31 @@ const localId = () => `n2c-${++localIdCounter}`;
 
 type TaskEntry = { kind: "item"; depth: number; node: AdfNode } | { kind: "blocks"; nodes: AdfNode[] };
 
+
+/**
+ * A bookmark, embed or link preview as a card. Confluence rejects the whole page for a card
+ * without a valid http(s) URL ("Error converting ADF to storage format"), which Notion leaves on
+ * an embed or bookmark nobody filled in: such a block keeps only its caption, and any other URL
+ * becomes plain text.
+ */
+function linkCardNodes(b: ExportedBlock, ctx: ConvertContext): AdfNode[] {
+  const p = (b as unknown as Record<string, Record<string, unknown>>)[b.type] ?? {};
+  const url = String(p.url ?? "").trim();
+  const caption = convertRichText(p.caption as RichText[] | undefined, ctx);
+  if (isWebUrl(url)) return [{ type: "blockCard", attrs: { url } }];
+  if (!url) return caption.length ? [{ type: "paragraph", content: caption }] : [];
+  return [{ type: "paragraph", content: [{ type: "text", text: url }, ...(caption.length ? [{ type: "text", text: " " }, ...caption] : [])] }];
+}
+
+function isWebUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "https:" || u.protocol === "http:") && !!u.host;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * to_do blocks as taskLists. A taskItem holds inline content only and a taskList holds only
  * taskItems and taskLists, so the children of a to-do are placed as follows, keeping their
@@ -332,7 +357,7 @@ function inlineForm(b: ExportedBlock, ctx: ConvertContext, marker = ""): AdfNode
     const hit = ctx.resolvePage(b.id);
     return hit ? [{ type: "inlineCard", attrs: { url: hit.url } }] : undefined;
   }
-  if ((b.type === "bookmark" || b.type === "link_preview" || b.type === "embed") && p.url) return [{ type: "inlineCard", attrs: { url: String(p.url) } }];
+  if ((b.type === "bookmark" || b.type === "link_preview" || b.type === "embed") && isWebUrl(String(p.url ?? "").trim())) return [{ type: "inlineCard", attrs: { url: String(p.url).trim() } }];
   if ((b.type === "file" || b.type === "pdf" || b.type === "audio" || b.type === "video") && p.type !== "external") {
     const m = ctx.resolveMedia(b);
     if (m) return [{ type: "mediaInline", attrs: { type: "file", id: m.fileId, collection: m.collection } }];
@@ -431,7 +456,7 @@ function columnsNode(b: ExportedBlock, ctx: ConvertContext, container: Container
 
 function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
   const p = payload(b) as Payload & { type?: string; external?: { url: string }; name?: string };
-  if (p.type === "external" && p.external?.url) {
+  if (p.type === "external" && p.external?.url && isWebUrl(p.external.url)) {
     return b.type === "video"
       ? { type: "embedCard", attrs: { url: p.external.url, layout: "center" } }
       : { type: "blockCard", attrs: { url: p.external.url } };

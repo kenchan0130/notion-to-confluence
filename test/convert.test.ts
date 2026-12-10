@@ -251,3 +251,29 @@ describe("Notion AI meeting notes (transcription)", () => {
     expect(c.warnings.map((w) => w.kind)).toEqual(["degraded-nesting"]);
   });
 });
+
+describe("link cards", () => {
+  // Confluence rejects a whole page whose card has no valid URL.
+  it("drops an embed or bookmark nobody filled in, keeping its caption", () => {
+    const empty = convertPage([p(rt("before")), block("embed", { url: "", caption: [] })], ctx());
+    expect(empty.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "before" }] }]);
+    const captioned = convertPage([block("bookmark", { url: "", caption: [rt("see the doc")] })], ctx());
+    expect(captioned.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "see the doc" }] }]);
+  });
+
+  it("keeps a web URL as a card and shows any other URL as text", () => {
+    expect(convertPage([block("bookmark", { url: " https://example.com/doc ", caption: [] })], ctx()).content).toEqual([
+      { type: "blockCard", attrs: { url: "https://example.com/doc" } },
+    ]);
+    expect(convertPage([block("embed", { url: "notion://example", caption: [] })], ctx()).content).toEqual([
+      { type: "paragraph", content: [{ type: "text", text: "notion://example" }] },
+    ]);
+  });
+
+  it("does not fold an empty bookmark into a task item as a card", () => {
+    const d = convertPage([todo("task", false, [block("bookmark", { url: "", caption: [] })])], ctx());
+    const cards: AdfNode[] = [];
+    walk(d, (n) => n.type === "inlineCard" && cards.push(n));
+    expect(cards).toEqual([]);
+  });
+});
