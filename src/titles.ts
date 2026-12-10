@@ -59,10 +59,12 @@ export function planTitles(store: ExportStore, spaceOf: (notionId: string) => st
     const parent = pid ? (store.pages.get(pid) ?? store.databases.get(pid)) : undefined;
     const parentTitle = parent ? (out.get(parent.id) ?? base(parent)) : undefined;
     const compact = o.id.replaceAll("-", "");
-    const day = o.kind === "page" && o.parent.type === "data_source_id" ? rowDay(o) : undefined;
+    // Database rows (meeting notes, requests) are told apart by their date first, unless the
+    // title already carries it.
+    const isRow = o.kind === "page" && !!pid && store.databases.has(pid);
+    const day = isRow ? rowDay(o as ExportedPage) : undefined;
     const candidates = [
-      // Database rows (meeting notes, requests) are told apart by their date first.
-      ...(day ? [fitTitle(title, ` (${day})`)] : []),
+      ...(day && !title.includes(day) ? [fitTitle(title, ` (${day})`)] : []),
       ...(parentTitle && key(parentTitle) !== key(title) ? [fitTitle(title, ` (${fitTitle(parentTitle).slice(0, 100)})`)] : []),
       fitTitle(title, ` (${compact.slice(-8)})`),
       fitTitle(title, ` (${compact})`),
@@ -74,11 +76,19 @@ export function planTitles(store: ExportStore, spaceOf: (notionId: string) => st
   return out;
 }
 
-/** A database row's day: its first date property with a value, else the day it was created. */
+/**
+ * A database row's day: its date property with a value (the first by property name, so the
+ * choice does not depend on the order Notion lists them), else the day it was created, in the
+ * local time zone of the machine running n2c.
+ */
 function rowDay(page: ExportedPage): string | undefined {
-  for (const v of Object.values(page.properties ?? {})) {
-    const start = (v as { type?: string; date?: { start?: string } | null }).type === "date" ? (v as { date?: { start?: string } | null }).date?.start : undefined;
-    if (start) return start.slice(0, 10);
+  const props = page.properties ?? {};
+  for (const name of Object.keys(props).sort()) {
+    const v = props[name] as { type?: unknown; date?: { start?: unknown } | null } | null | undefined;
+    const start = v && typeof v === "object" && v.type === "date" ? v.date?.start : undefined;
+    if (typeof start === "string" && start) return start.slice(0, 10);
   }
-  return page.createdTime ? page.createdTime.slice(0, 10) : undefined;
+  const created = page.createdTime ? new Date(page.createdTime) : undefined;
+  // "sv-SE" formats as YYYY-MM-DD.
+  return created && !Number.isNaN(created.getTime()) ? created.toLocaleDateString("sv-SE") : undefined;
 }

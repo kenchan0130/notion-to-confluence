@@ -115,4 +115,18 @@ describe("planTitles for database rows", () => {
       `Weekly (${id(24).replaceAll("-", "").slice(-8)})`, // the date is taken, the parent has the same title
     ]);
   });
+
+  it("treats rows under a database_id parent alike, skips a date already in the title and odd values", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "Team", { type: "workspace" }));
+    s.addDatabase(db(10, "Log", 1));
+    s.addPage({ ...row(31, "Note"), parent: { type: "database_id", id: id(10) }, properties: { A: null, When: { type: "date", date: { start: "2026-05-01" } } } as never });
+    s.addPage({ ...row(32, "Note"), parent: { type: "database_id", id: id(10) }, properties: { When: { type: "date", date: { start: "2026-05-02" } } } });
+    s.addPage(row(33, "Standup 2026-08-27", "2026-08-27"));
+    s.addPage(row(34, "Standup 2026-08-27", "2026-08-27"));
+    const t = planTitles(s);
+    expect(t.get(id(31))).toBe("Note");
+    expect(t.get(id(32))).toBe("Note (2026-05-02)");
+    expect(t.get(id(34))).not.toContain("(2026-08-27)");
+  });
 });
