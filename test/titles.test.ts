@@ -76,3 +76,17 @@ describe("fitTitle", () => {
     expect(fitTitle("short", " (x)")).toBe("short (x)");
   });
 });
+
+describe("baseTitle", () => {
+  it("turns line breaks, tabs and control characters into single spaces", async () => {
+    const { baseTitle } = await import("../src/titles.js");
+    expect(baseTitle("Report\nfrom chat\r\n\tdone\u0007")).toBe("Report from chat done");
+    expect(baseTitle(" \n ")).toBe("Untitled");
+  });
+
+  it("is used for planned titles", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "Line one\nline two", { type: "workspace" }));
+    expect(planTitles(s).get(id(1))).toBe("Line one line two");
+  });
+});
