@@ -71,6 +71,20 @@ export class ExportStore {
     }
   }
 
+  /**
+   * Why this export cannot be migrated as it is, or undefined. An export made before linked
+   * views were told apart may hold views as databases (with copies of their source's rows);
+   * `export --update` reads every database again and fixes it.
+   */
+  staleExportProblem(): string | undefined {
+    const unknown = [...this.databases.values()].filter((db) => db.dataSources.some((ds) => !ds.databaseId)).length;
+    if (!this.contested.size && !unknown) return undefined;
+    const what = this.contested.size
+      ? `${this.contested.size} data sources are listed by several databases`
+      : `${unknown} databases were exported without the owner of their data sources`;
+    return `${what}: the export predates linked-view detection, so linked views could be migrated as copies. Run \`export --update\` first.`;
+  }
+
   /** Drops views whose source database is not in the export to "source not migrated"; call after adding everything. */
   resolveLinkedViews() {
     for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId)) v.sourceId = undefined;

@@ -78,6 +78,7 @@ describe("export of linked database views", () => {
     expect(queried).toEqual([DS]); // only the owner's rows are read
     expect(retrievedDbs).not.toContain(X); // the source of W lies outside the roots
     expect((await read(D)).linkedView).toBeUndefined();
+    expect((await read(D)).dataSources[0]!.databaseId).toBe(D);
     expect(await read(V)).toMatchObject({ dataSources: [], linkedView: { sourceDatabaseId: D } });
     expect(await read(U)).toMatchObject({ dataSources: [], linkedView: {} });
     expect(await read(W)).toMatchObject({ dataSources: [], linkedView: { sourceDatabaseId: X } });
@@ -88,6 +89,7 @@ describe("export of linked database views", () => {
     expect(store.linkedViews.get(V)?.sourceId).toBe(D);
     expect(store.linkedViews.get(W)?.sourceId).toBeUndefined(); // X is not in the export
     expect(store.parentOf(store.pages.get(R1)!)).toBe(D);
+    expect(store.staleExportProblem()).toBeUndefined();
   });
 });
 
@@ -114,7 +116,7 @@ const database = (dbId: string, extra: Partial<ExportedDatabase> = {}): Exported
   isInline: false,
   createdTime: T,
   lastEditedTime: T,
-  dataSources: [{ id: DS, name: "Tasks", properties: {}, rowIds: [] } as never],
+  dataSources: [{ id: DS, name: "Tasks", properties: {}, rowIds: [], databaseId: dbId }],
   ...extra,
 });
 
@@ -132,6 +134,13 @@ describe("ExportStore and linked views", () => {
     expect(s.databaseTarget(U)).toEqual({ id: undefined, linkedView: true });
     expect(s.databaseTarget(X)).toEqual({ id: undefined, linkedView: false });
     expect(s.contested.size).toBe(0);
+    expect(s.staleExportProblem()).toBeUndefined();
+  });
+
+  it("asks for export --update when data sources have no recorded owner", () => {
+    const s = new ExportStore();
+    s.addDatabase(database(D, { dataSources: [{ id: DS, name: "Tasks", properties: {}, rowIds: [] }] }));
+    expect(s.staleExportProblem()).toMatch(/1 databases were exported without the owner.*export --update/);
   });
 
   it("flags a data source listed by several databases (an export made before views were told apart)", () => {
@@ -140,13 +149,20 @@ describe("ExportStore and linked views", () => {
     s.addDatabase(database(D));
     expect(s.dataSourceToDb.get(DS)).toBe(V); // first claim kept
     expect([...s.contested.get(DS)!]).toEqual([V, D]);
+    expect(s.staleExportProblem()).toMatch(/1 data sources are listed by several databases/);
   });
 });
 
 describe("plan and conversion of linked views", () => {
   it("embeds the source for a view and leaves a note for a view without one", async () => {
     const s = new ExportStore();
-    s.addPage(page(P, [dbBlock(V), dbBlock(U)]));
+    const mention: ExportedBlock = {
+      id: id(30),
+      type: "paragraph",
+      has_children: false,
+      paragraph: { rich_text: [{ type: "mention", plain_text: "view", href: null, annotations: { bold: false, italic: false, strikethrough: false, underline: false, code: false, color: "default" }, mention: { type: "database", database: { id: V } } }] },
+    };
+    s.addPage(page(P, [dbBlock(V), dbBlock(U), mention]));
     s.addDatabase(database(D));
     s.addDatabase(database(V, { isInline: true, dataSources: [], linkedView: { sourceDatabaseId: D } }));
     s.addDatabase(database(U, { isInline: true, dataSources: [], linkedView: {} }));
@@ -154,6 +170,10 @@ describe("plan and conversion of linked views", () => {
 
     const ctx = createContext({
       pageId: P,
+      resolvePage: (x) => {
+        const t = s.databaseTarget(x);
+        return t.id ? { url: `https://example.com/db/${t.id}` } : undefined;
+      },
       resolveDatabase: (x) => {
         const t = s.databaseTarget(x);
         return t.id ? { url: `https://example.com/db/${t.id}`, isInline: t.isInline } : undefined;
@@ -174,5 +194,6 @@ describe("plan and conversion of linked views", () => {
     expect(r.counts).toMatchObject({ databases: 1, linkedViews: 2, linkedViewsWithoutSource: 1 });
     expect(r.tree.filter((l) => l.includes("[DB"))).toHaveLength(1);
     expect(r.warnings.filter((w) => w.message.includes("linked database view"))).toHaveLength(1);
+    expect(r.warningsByKind["unresolved-link"]).toBe(1); // the mention of V resolves to D
   });
 });

@@ -40,7 +40,12 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
         referencedUsers.add(id);
         return users.resolve(id, name);
       },
-      resolvePage: (id) => (store.has(id) ? { url: `planned:${id}` } : undefined),
+      resolvePage: (id) => {
+        if (store.has(id)) return { url: `planned:${id}` };
+        // A link to a linked view goes to the database it shows.
+        const target = store.databaseTarget(id);
+        return target.id ? { url: `planned:${target.id}` } : undefined;
+      },
       resolveDatabase: (id) => {
         const target = store.databaseTarget(id);
         if (target.id === undefined) return undefined;
@@ -56,12 +61,10 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
     warnings.push(...ctx.warnings);
   }
 
+  const stale = store.staleExportProblem();
+  if (stale) warnings.push({ pageId: "", kind: "other", message: stale });
   for (const [dsId, dbs] of store.contested)
-    warnings.push({
-      pageId: [...dbs][0]!,
-      kind: "other",
-      message: `data source ${dsId} is listed by ${dbs.size} databases (${[...dbs].join(", ")}): the export predates linked-view detection, so the views would be migrated as copies. Run \`export --update\` first.`,
-    });
+    warnings.push({ pageId: [...dbs][0]!, kind: "other", message: `data source ${dsId} is listed by ${dbs.size} databases: ${[...dbs].join(", ")}` });
 
   const warningsByKind: Record<string, number> = {};
   for (const w of warnings) warningsByKind[w.kind] = (warningsByKind[w.kind] ?? 0) + 1;

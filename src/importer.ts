@@ -368,10 +368,14 @@ export class Importer {
       codeBlockStyle: this.d.config.convert.codeBlockStyle,
       resolveUser: (id, name) => users.resolve(id, name),
       resolvePage: (notionId) => {
-        const m = state.get(normalizeNotionId(notionId));
+        // A link to a linked view goes to the database it shows.
+        const view = this.d.store.linkedViews.get(normalizeNotionId(notionId));
+        const id = view ? view.sourceId : normalizeNotionId(notionId);
+        if (!id) return undefined;
+        const m = state.get(id);
         if (!m) return undefined;
         if (m.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
-        if (m.kind === "database") return this.resolveDatabaseUrl(normalizeNotionId(notionId));
+        if (m.kind === "database") return this.resolveDatabaseUrl(id);
         return { url: client.pageUrl(m.confluenceId) };
       },
       resolveDatabase: (notionId) => {

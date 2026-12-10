@@ -495,7 +495,7 @@ export class NotionExporter {
         this.enqueue("page", row.id);
       }
       if (skipped) this.log(`data source ${ref.id}: ${skipped} rows not exported (notion.maxRowsPerDatabase)`);
-      dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds });
+      dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds, ...(owner ? { databaseId: owner } : {}) });
     }
     const out: ExportedDatabase = {
       kind: "database",

@@ -215,11 +215,8 @@ program
   .action(async (o: { dryRun?: boolean; force?: boolean; skipDbContent?: boolean; browser?: string; concurrency?: number; headed?: boolean }) => {
     const config = await cfg();
     const store = await ExportStore.load(config.outDir);
-    if (store.contested.size)
-      throw new Error(
-        `${store.contested.size} data sources are listed by several databases: the export predates linked-view detection, ` +
-          "and their views would be migrated as copies. Run `export --update` first.",
-      );
+    const stale = store.staleExportProblem();
+    if (stale) throw new Error(stale);
     const client = await confluenceClient(config);
     const state = await MigrationState.load(config.statePath);
     const spaces = new SpaceRouter(config, store);
@@ -458,8 +455,11 @@ program
   .description("cross-check the export, the state file and Confluence")
   .action(async () => {
     const config = await cfg();
+    const store = await ExportStore.load(config.outDir);
+    const stale = store.staleExportProblem();
+    if (stale) log(`warning: ${stale}`);
     const report = await verify(
-      await ExportStore.load(config.outDir),
+      store,
       await MigrationState.load(config.statePath),
       await confluenceClient(config),
     );

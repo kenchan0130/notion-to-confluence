@@ -63,6 +63,11 @@ export interface ExportedDataSource {
   /** Raw property schema. */
   properties: Record<string, unknown>;
   rowIds: string[];
+  /**
+   * The database that owns this data source (its parent). Exports made before linked views were
+   * told apart lack it; see `ExportStore.staleExportProblem`.
+   */
+  databaseId?: string;
 }
 
 export interface ExportedDatabase {

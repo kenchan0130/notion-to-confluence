@@ -371,7 +371,7 @@ Two gaps remain: a footer comment posted just before the stop, and not recorded 
 - **Dates keep only the date.** Time of day and the end of a range are dropped (and reported).
 - **Public API reads lag UI writes by 10 seconds or more.** Verification polls until the data appears.
 - Values whose field type was changed later in the UI read back as empty through the public API (observed on a live site), so fields are created with the right type before values are imported.
-- **Linked database views do not keep their own filters, sorts or layout.** They show the source database as it is migrated. The export tells views apart by the parent of their data source; an export made before this (data sources listed by several databases) must be refreshed with `export --update` before `import`, which otherwise refuses to run (`plan` warns).
+- **Linked database views do not keep their own filters, sorts or layout.** They show the source database as it is migrated. The export tells views apart by the parent of their data source; links and mentions of a view lead to the source database. An export made before this (data sources without their owner) must be refreshed with `export --update` (`--resume` keeps the old files) before `import`, which otherwise refuses to run (`plan` and `verify` warn).
 - Equation blocks become LaTeX code blocks.
 - Layouts with 4 or more columns are stacked vertically.
 - Notion's edit history is not migrated.
