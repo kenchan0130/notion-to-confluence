@@ -7,7 +7,8 @@ import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
-import { listTopLevel } from "./notion/roots.js";
+import { listRoots } from "./notion/roots.js";
+import writeFileAtomic from "write-file-atomic";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
 import { normalizeNotionId, notionIdLabel } from "./notion/ids.js";
@@ -140,6 +141,7 @@ program
   .option("--update", "export again only what changed in Notion since the last export; gone objects are moved to notion/removed/")
   .action(async (o: { resume?: boolean; update?: boolean }) => {
     const config = await cfg();
+    if (!config.notion.rootIds.length) throw new Error("notion.rootIds is empty: run `n2c roots --write` to fill it from what is shared with the integration");
     const notion = createNotionClient({
       token: await setting(SETTINGS.notionToken),
       apiVersion: config.notion.apiVersion,
@@ -153,8 +155,8 @@ program
 
 program
   .command("roots")
-  .description("list the top-level Notion pages and databases shared with the integration (candidates for notion.rootIds)")
-  .option("--write", "write their ids to notion.rootIds in the config file")
+  .description("list the roots of what is shared with the Notion integration (candidates for notion.rootIds)")
+  .option("--write", "replace notion.rootIds in the config file with them")
   .action(async (o: { write?: boolean }) => {
     const configPath = program.opts<{ config: string }>().config;
     const config = await cfg();
@@ -165,15 +167,22 @@ program
       networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
       log,
     });
-    const roots = await listTopLevel(notion);
-    for (const r of roots) console.log(`${normalizeNotionId(r.id).replaceAll("-", "")}  ${r.kind.padEnd(8)}  ${r.title}${r.url ? `  ${r.url}` : ""}`);
-    log(`${roots.length} top-level objects shared with the integration`);
+    const { roots, warnings } = await listRoots(notion, { log });
+    for (const w of warnings) log(`warning: ${w}`);
+    for (const r of roots) console.log(`${normalizeNotionId(r.id).replaceAll("-", "")}  ${r.kind.padEnd(8)}  ${r.reason.padEnd(17)}  ${r.title}${r.url ? `  ${r.url}` : ""}`);
+    const below = roots.filter((r) => r.reason === "parent-not-shared").length;
+    log(`${roots.length} roots shared with the integration${below ? ` (${below} shared below a page it cannot see)` : ""}`);
     if (o.write) {
       if (!roots.length) throw new Error("nothing to write: share the top-level pages with the integration first");
-      const raw = JSON.parse(await readFile(configPath, "utf8")) as { notion: { rootIds: string[] } };
-      raw.notion.rootIds = roots.map((r) => normalizeNotionId(r.id));
-      await writeFile(configPath, JSON.stringify(raw, null, 2) + "\n");
-      log(`wrote ${roots.length} ids to notion.rootIds in ${configPath}`);
+      const raw = JSON.parse(await readFile(configPath, "utf8")) as { notion?: { rootIds?: string[] } };
+      const before = (raw.notion?.rootIds ?? []).map(normalizeNotionId);
+      const after = roots.map((r) => normalizeNotionId(r.id));
+      raw.notion = { ...raw.notion, rootIds: after };
+      await writeFileAtomic(configPath, JSON.stringify(raw, null, 2) + "\n");
+      const added = after.filter((x) => !before.includes(x));
+      const removed = before.filter((x) => !after.includes(x));
+      log(`wrote ${after.length} ids to notion.rootIds in ${configPath} (${added.length} added, ${removed.length} removed)`);
+      for (const x of removed) log(`  removed: ${x}`);
     }
   });
 

@@ -80,9 +80,11 @@ and databases that were shared with it, and everything under them.
    prompted (see below). Paste the token alone, with the input method set to direct input.
 5. **List the roots** in `notion.rootIds`: the ids of the top-level pages or databases to
    migrate (the 32 hex characters at the end of a Notion URL).
-   `n2c roots` lists the top-level pages and databases shared with the connection (for a
-   teamspace, the pages in its sidebar) with their ids; `n2c roots --write` puts them in
-   `notion.rootIds`. Notion has no connection setting for a whole teamspace: share each
+   `n2c roots` lists the roots of what is shared with the connection with their ids: pages and
+   databases at the top of the workspace or a teamspace (its sidebar), and those shared on their
+   own below a page the connection cannot see (`parent-not-shared`). `n2c roots --write` replaces
+   `notion.rootIds` with them and prints what was added and removed; `export` with no root ids
+   says to run it. Notion has no connection setting for a whole teamspace: share each
    top-level page (the Content access picker can select several at once).
 6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
    simply missing. `n2c sharing-report` shows who can open each object in Notion.
