@@ -1,3 +1,4 @@
+import type { ExportedPage } from "./notion/model.js";
 import type { ExportStore } from "./export-store.js";
 
 const DEFAULT_TITLE = "Untitled";
@@ -22,6 +23,8 @@ export function fitTitle(base: string, suffix = ""): string {
  * Notion allows the same title many times; Confluence allows a title once per space, for pages
  * and databases alike. This picks a Confluence title for every exported object up front:
  * - the first object with a title (parents first) keeps it;
+ * - later database rows get their date, "Title (2026-08-27)" (first date property, else the day
+ *   they were created), when that is still free;
  * - later ones get their parent's title, "Title (Parent)", when that is still free;
  * - otherwise the tail of their Notion id, "Title (89abcdef)".
  * The result depends only on the export, so dry runs, plans and re-runs agree.
@@ -56,7 +59,12 @@ export function planTitles(store: ExportStore, spaceOf: (notionId: string) => st
     const parent = pid ? (store.pages.get(pid) ?? store.databases.get(pid)) : undefined;
     const parentTitle = parent ? (out.get(parent.id) ?? base(parent)) : undefined;
     const compact = o.id.replaceAll("-", "");
+    // Database rows (meeting notes, requests) are told apart by their date first, unless the
+    // title already carries it.
+    const isRow = o.kind === "page" && !!pid && store.databases.has(pid);
+    const day = isRow ? rowDay(o as ExportedPage) : undefined;
     const candidates = [
+      ...(day && !title.includes(day) ? [fitTitle(title, ` (${day})`)] : []),
       ...(parentTitle && key(parentTitle) !== key(title) ? [fitTitle(title, ` (${fitTitle(parentTitle).slice(0, 100)})`)] : []),
       fitTitle(title, ` (${compact.slice(-8)})`),
       fitTitle(title, ` (${compact})`),
@@ -66,4 +74,21 @@ export function planTitles(store: ExportStore, spaceOf: (notionId: string) => st
     out.set(o.id, chosen);
   }
   return out;
+}
+
+/**
+ * A database row's day: its date property with a value (the first by property name, so the
+ * choice does not depend on the order Notion lists them), else the day it was created, in the
+ * local time zone of the machine running n2c.
+ */
+function rowDay(page: ExportedPage): string | undefined {
+  const props = page.properties ?? {};
+  for (const name of Object.keys(props).sort()) {
+    const v = props[name] as { type?: unknown; date?: { start?: unknown } | null } | null | undefined;
+    const start = v && typeof v === "object" && v.type === "date" ? v.date?.start : undefined;
+    if (typeof start === "string" && start) return start.slice(0, 10);
+  }
+  const created = page.createdTime ? new Date(page.createdTime) : undefined;
+  // "sv-SE" formats as YYYY-MM-DD.
+  return created && !Number.isNaN(created.getTime()) ? created.toLocaleDateString("sv-SE") : undefined;
 }

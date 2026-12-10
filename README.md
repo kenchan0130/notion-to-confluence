@@ -202,7 +202,7 @@ People who cannot be mapped become plain "@name" text and are listed in the `pla
 ]
 ```
 
-- Titles only have to be unique within a space, so repeats are resolved per space.
+- Titles only have to be unique within a space, so repeats are resolved per space: the first keeps the title; a later database row gets its date, "Title (2026-08-27)" (its first date property, else the day it was created); anything else gets its parent's title, "Title (Parent)"; when those are taken too, the end of its Notion id, "Title (89abcdef)". `plan` lists every renamed title.
 - `ownerOnly` limits viewing and editing to the Notion creator of the named page. If that person has no Atlassian account mapping, the page stays restricted to the migration account and the report says so. It never falls back to unrestricted.
 - Restrictions are applied right after each page or database is created, while it is still an empty stub, and re-applied on later runs only when the rule changed.
 - The migration account is added to every restriction so that later passes and re-runs keep working (an `import` after `release-restrictions` adds it back only to the pages and databases it writes, and then says to run `release-restrictions` again). Run `n2c release-restrictions` when the migration is finished. It leaves the account on anything where no one else is listed, because an empty restriction would make the page open.
