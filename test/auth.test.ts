@@ -97,3 +97,21 @@ describe("pool", () => {
     expect(log).toEqual(["in1", "out1", "in2", "out2", "in3", "out3"]);
   });
 });
+
+describe("stored Notion session", () => {
+  it("is kept apart from the Confluence session and deleted on its own", async () => {
+    const { MemoryStore } = await import("../src/auth/credential-store.js");
+    const { saveSession, loadSession } = await import("../src/auth/session-store.js");
+    const { notionSessionHost, forgetNotionSession } = await import("../src/sharing/notion-browser.js");
+    const store = new MemoryStore();
+    expect(notionSessionHost("https://app.notion.com")).toBe("notion:app.notion.com");
+    await saveSession(store, "example.atlassian.net", { cookies: [], origins: [] });
+    await saveSession(store, notionSessionHost("https://app.notion.com"), { cookies: [{ name: "n" }], origins: [] });
+    await saveSession(store, notionSessionHost("https://www.notion.so"), { cookies: [], origins: [] });
+    // Without a config the usual hosts are cleared.
+    expect(await forgetNotionSession(store)).toBeGreaterThan(0);
+    expect(await loadSession(store, notionSessionHost("https://www.notion.so"))).toBeUndefined();
+    expect(await loadSession(store, notionSessionHost("https://app.notion.com"))).toBeUndefined();
+    expect(await loadSession(store, "example.atlassian.net")).toEqual({ cookies: [], origins: [] });
+  });
+});

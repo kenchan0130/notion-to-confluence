@@ -156,7 +156,7 @@ Confluence Databases has no public API for writing fields or entries, so the too
 
 ```sh
 npm run n2c -- login     # asks for the site URL if not set; a browser opens; log in as usual (SSO and 2FA work)
-npm run n2c -- logout    # delete the stored session
+npm run n2c -- logout    # delete the stored session (--notion: the stored Notion one)
 ```
 
 - The session (Playwright `storageState`) is stored in the **OS keyring**: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux. Service `n2c`, account `storage-state:<site host>`.
@@ -210,12 +210,14 @@ People who cannot be mapped become plain "@name" text and are listed in the `pla
 
 ### Checking access before migrating (`n2c sharing-report`)
 
-The Notion API does not expose sharing, so `n2c sharing-report` opens a browser window on Notion, waits for you to log in, and reads each exported page's sharing through the Notion web app's own requests in that window. The Notion session is not stored; n2c never reads cookies or tokens. It writes:
+The Notion API does not expose sharing, so `n2c sharing-report` opens a browser window on Notion, waits for you to log in, and reads each exported page's sharing through the Notion web app's own requests in that window. It writes:
 
 - `out/sharing-report.csv`: one row per page, database and row, with who it is shared with in Notion (inherited from the nearest ancestor with its own sharing), the Confluence space, the restriction n2c will set, and concerns: public in Notion; limited in Notion but open to the whole Confluence space; someone who can open it in Notion is not in the restriction; people or groups with no Confluence equivalent.
 - `out/sharing-summary.json`: counts per space.
 
 Notion groups, teamspaces and the whole workspace are matched to Confluence groups through `sharing.principalMap` (key: Notion id or name, or `workspace`; value: Confluence group id). People are matched through the user mapping.
+
+The Notion login (used by `sharing-report` and `resolve-views`) is stored like the Confluence one: its Notion cookies go in the OS keyring, under service `n2c`, account `storage-state:notion:<Notion host>`, so later runs, for other spaces too, ask you to log in only after it expires. It is never written to disk or logged, and the run that first stores it says so. This session can read and change everything the Notion account can, so delete it when the migration is done with `n2c logout --notion`, or pass `--no-store-session` to log in every time without storing it.
 
 The Notion requests are not an official API and their format has not been checked yet. Run with `--dump` to keep the raw responses in `out/notion-sharing-raw/`, and `--from-dump out/notion-sharing-raw` to rebuild the report from them without opening Notion.
 

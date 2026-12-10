@@ -29,7 +29,7 @@ import { DatabaseMigrator } from "./db/migrator.js";
 import { DumpRecordSource, type RecordSource } from "./sharing/records.js";
 import { loadSharingRecords, sharingOf } from "./sharing/sharing.js";
 import { buildSharingRows, sharingCsv, sharingSummary } from "./sharing/report.js";
-import { openNotionSession } from "./sharing/notion-browser.js";
+import { forgetNotionSession, openNotionSession } from "./sharing/notion-browser.js";
 
 // Progress goes to stderr with the local time, so long steps visibly move.
 const log = (msg: string) => console.error(`${new Date().toLocaleTimeString("en-GB", { hour12: false })} ${msg}`);
@@ -328,9 +328,15 @@ program
 
 program
   .command("logout")
-  .description("delete the stored login session")
-  .action(async () => {
+  .description("delete the stored Confluence login session (with --notion, the Notion one)")
+  .option("--notion", "delete the stored Notion login session (resolve-views, sharing-report) instead")
+  .action(async (o: { notion?: boolean }) => {
     const config = await cfg().catch(() => undefined);
+    if (o.notion) {
+      const n = await forgetNotionSession(credentialStore(), config?.sharing.notionOrigin);
+      log(n ? `deleted the Notion login session (${n} entries)` : "no stored Notion login session");
+      return;
+    }
     const n = await deleteSession(credentialStore(), hostOf(await baseUrl(config)));
     log(n ? `deleted the login session (${n} entries)` : "no stored login session");
   });
@@ -388,8 +394,9 @@ program
   .command("resolve-views")
   .description("find the source database of linked views the API does not name (asks you to log in to Notion in a browser)")
   .option("--dump", "also save the raw Notion responses to out/notion-views-raw (to check the parser)")
+  .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
-  .action(async (o: { dump?: boolean; fromDump?: string }) => {
+  .action(async (o: { dump?: boolean; fromDump?: string; storeSession?: boolean }) => {
     const config = await cfg();
     const store = await ExportStore.load(config.outDir);
     let source: RecordSource;
@@ -399,6 +406,7 @@ program
       const s = await openNotionSession({
         browser: browserOptions(config),
         origin: config.sharing.notionOrigin,
+        store: o.storeSession === false ? undefined : credentialStore(),
         dumpDir: o.dump ? join(config.outDir, "notion-views-raw") : undefined,
         log,
       });
@@ -423,8 +431,9 @@ program
   .command("sharing-report")
   .description("compare Notion sharing with the restrictions n2c sets (asks you to log in to Notion in a browser)")
   .option("--dump", "also save the raw Notion responses to out/notion-sharing-raw (to check the parser)")
+  .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
-  .action(async (o: { dump?: boolean; fromDump?: string }) => {
+  .action(async (o: { dump?: boolean; fromDump?: string; storeSession?: boolean }) => {
     const config = await cfg();
     const store = await ExportStore.load(config.outDir);
     const users = await loadUsers(config);
@@ -439,6 +448,7 @@ program
       const s = await openNotionSession({
         browser: browserOptions(config),
         origin: config.sharing.notionOrigin,
+        store: o.storeSession === false ? undefined : credentialStore(),
         dumpDir: o.dump ? join(config.outDir, "notion-sharing-raw") : undefined,
         log,
       });
