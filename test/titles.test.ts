@@ -90,3 +90,29 @@ describe("baseTitle", () => {
     expect(planTitles(s).get(id(1))).toBe("Line one line two");
   });
 });
+
+describe("planTitles for database rows", () => {
+  const row = (n: number, title: string, date?: string, created = "2026-03-01T09:00:00.000Z"): ExportedPage => ({
+    ...page(n, title, { type: "data_source_id", id: id(110) }),
+    createdTime: created,
+    properties: date ? { When: { type: "date", date: { start: date, end: null } } } : { When: { type: "date", date: null } },
+  });
+
+  it("tells repeated rows apart by date, then by created day, then by id", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "Team", { type: "workspace" }));
+    s.addDatabase(db(10, "Weekly", 1));
+    s.addPage(row(21, "Weekly", "2026-08-27"));
+    s.addPage(row(22, "Weekly", "2026-09-03T10:00:00.000+09:00"));
+    s.addPage(row(23, "Weekly")); // no date: created day
+    s.addPage(row(24, "Weekly", "2026-08-27")); // same date again
+    const t = planTitles(s);
+    expect(t.get(id(10))).toBe("Weekly");
+    expect([21, 22, 23, 24].map((n) => t.get(id(n)))).toEqual([
+      "Weekly (2026-08-27)",
+      "Weekly (2026-09-03)",
+      "Weekly (2026-03-01)",
+      `Weekly (${id(24).replaceAll("-", "").slice(-8)})`, // the date is taken, the parent has the same title
+    ]);
+  });
+});
