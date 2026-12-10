@@ -31,6 +31,8 @@ export function createNotionClient(opts: {
   apiVersion: string;
   requestsPerSecond: number;
   networkMaxWaitMs?: number;
+  /** A gate shared with other requests of the run (file downloads); one is made if not given. */
+  networkGate?: NetworkGate;
   log?: (message: string) => void;
 }): Client {
   const networkMaxWaitMs = opts.networkMaxWaitMs ?? DEFAULT_NETWORK_WAIT_MS;
@@ -40,7 +42,7 @@ export function createNotionClient(opts: {
     ...(opts.log ? { onRetry: (m: string) => opts.log!(`notion: ${m}`) } : {}),
   });
   // Outside the retries, so that their attempt timeouts do not run while the network is down.
-  const gate = new NetworkGate({ probeUrl: "https://api.notion.com/v1/", name: "Notion", maxWaitMs: networkMaxWaitMs, ...(opts.log ? { log: opts.log } : {}) });
+  const gate = opts.networkGate ?? createNotionNetworkGate({ networkMaxWaitMs, ...(opts.log ? { log: opts.log } : {}) });
   const throttledFetch = gate.wrap(retried);
   return new Client({
     auth: opts.token,
@@ -49,6 +51,19 @@ export function createNotionClient(opts: {
     timeoutMs: sdkTimeoutMs(networkMaxWaitMs),
     retry: { maxRetries: 8 },
     logger: quietTypeProbeLogger((level, message, extraInfo) => console.error(`@notionhq/client ${level}: ${message}`, extraInfo)),
+  });
+}
+
+/**
+ * The network gate for Notion: pauses every request while api.notion.com cannot be reached.
+ * Give the same gate to the client and to file downloads, so that both wait together.
+ */
+export function createNotionNetworkGate(opts: { networkMaxWaitMs?: number; log?: (message: string) => void } = {}): NetworkGate {
+  return new NetworkGate({
+    probeUrl: "https://api.notion.com/v1/",
+    name: "Notion",
+    maxWaitMs: opts.networkMaxWaitMs ?? DEFAULT_NETWORK_WAIT_MS,
+    ...(opts.log ? { log: opts.log } : {}),
   });
 }
 
