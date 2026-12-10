@@ -375,13 +375,20 @@ export class Importer {
         return { url: client.pageUrl(m.confluenceId) };
       },
       resolveDatabase: (notionId) => {
-        const id = normalizeNotionId(notionId);
+        // A linked view resolves to the database it shows.
+        const target = this.d.store.databaseTarget(notionId);
+        if (target.id === undefined) return undefined;
+        const id = target.id;
         const m = state.get(id);
         if (!m || m.kind !== "database") return undefined;
         const db = this.d.store.databases.get(id);
         const url = m.webui ? `${client.baseUrl}/wiki${m.webui}` : this.resolveDatabaseUrl(id)?.url;
         if (!url) return undefined;
-        return { url, isInline: db?.isInline ?? false, title: db ? this.titleOf(db) : undefined };
+        return { url, isInline: target.isInline, title: db ? this.titleOf(db) : undefined };
+      },
+      isUnmigratedLinkedView: (notionId) => {
+        const target = this.d.store.databaseTarget(notionId);
+        return target.id === undefined && target.linkedView;
       },
       resolveMedia: (block: ExportedBlock) => {
         if (!block._localFile) return undefined;

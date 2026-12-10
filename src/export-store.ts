@@ -7,9 +7,21 @@ import { normalizeNotionId } from "./notion/ids.js";
 /** Read-only view over a local Notion export, with parent resolution. */
 export class ExportStore {
   readonly pages = new Map<string, ExportedPage>();
+  /** Databases to migrate. Linked database views are kept apart, in `linkedViews`. */
   readonly databases = new Map<string, ExportedDatabase>();
-  /** data source id -> database id */
+  /**
+   * Linked database views: view id -> the database it shows, or undefined when that database is
+   * not in the export. A view is not migrated as a database of its own; pages that hold it show
+   * the source database instead.
+   */
+  readonly linkedViews = new Map<string, { view: ExportedDatabase; sourceId: string | undefined }>();
+  /** data source id -> database id (the database that owns it, not a view of it) */
   readonly dataSourceToDb = new Map<string, string>();
+  /**
+   * Data source id -> every database listing it, when more than one does. Only an export made
+   * before linked views were told apart has these; `export --update` records which is which.
+   */
+  readonly contested = new Map<string, Set<string>>();
   /** block id -> page id containing it (for pages whose parent is a block) */
   readonly blockToPage = new Map<string, string>();
 
@@ -24,6 +36,7 @@ export class ExportStore {
       if (!f.endsWith(".json")) continue;
       s.addDatabase(JSON.parse(await readFile(join(p.databases, f), "utf8")));
     }
+    s.resolveLinkedViews();
     return s;
   }
 
@@ -39,8 +52,42 @@ export class ExportStore {
   }
 
   addDatabase(db: ExportedDatabase) {
+    // No data source: a view of a database the integration cannot see (also in older exports).
+    if (db.linkedView || db.dataSources.length === 0) {
+      this.linkedViews.set(db.id, { view: db, sourceId: db.linkedView?.sourceDatabaseId });
+      return;
+    }
     this.databases.set(db.id, db);
-    for (const ds of db.dataSources) this.dataSourceToDb.set(normalizeNotionId(ds.id), db.id);
+    for (const ds of db.dataSources) {
+      const dsId = normalizeNotionId(ds.id);
+      const claimed = this.dataSourceToDb.get(dsId);
+      if (claimed === undefined || claimed === db.id) {
+        this.dataSourceToDb.set(dsId, db.id);
+        continue;
+      }
+      // Keep the first claim, so that rows stay under one database whatever the load order.
+      const all = this.contested.get(dsId) ?? new Set([claimed]);
+      this.contested.set(dsId, all.add(db.id));
+    }
+  }
+
+  /** Drops views whose source database is not in the export to "source not migrated"; call after adding everything. */
+  resolveLinkedViews() {
+    for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId)) v.sourceId = undefined;
+  }
+
+  /**
+   * The database to show for a database id in a page body: the database itself, or for a linked
+   * view the database it shows (with the view's own inline flag). `undefined` when neither is
+   * in the export; `linkedView` then says whether it was a view.
+   */
+  databaseTarget(id: string): { id: string; isInline: boolean } | { id: undefined; linkedView: boolean } {
+    const nid = normalizeNotionId(id);
+    const db = this.databases.get(nid);
+    if (db) return { id: nid, isInline: db.isInline };
+    const v = this.linkedViews.get(nid);
+    if (v?.sourceId) return { id: v.sourceId, isInline: v.view.isInline };
+    return { id: undefined, linkedView: !!v };
   }
 
   /** The Notion object (page or database) that should be the Confluence parent. */

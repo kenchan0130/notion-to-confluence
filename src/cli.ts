@@ -214,8 +214,13 @@ program
   .option("--headed", "show the browser (debugging)")
   .action(async (o: { dryRun?: boolean; force?: boolean; skipDbContent?: boolean; browser?: string; concurrency?: number; headed?: boolean }) => {
     const config = await cfg();
-    const client = await confluenceClient(config);
     const store = await ExportStore.load(config.outDir);
+    if (store.contested.size)
+      throw new Error(
+        `${store.contested.size} data sources are listed by several databases: the export predates linked-view detection, ` +
+          "and their views would be migrated as copies. Run `export --update` first.",
+      );
+    const client = await confluenceClient(config);
     const state = await MigrationState.load(config.statePath);
     const spaces = new SpaceRouter(config, store);
     await spaces.resolve(client);

@@ -8,7 +8,16 @@ import { fitTitle, planTitles } from "./titles.js";
 import { SpaceRouter } from "./spaces.js";
 
 export interface PlanReport {
-  counts: { pages: number; databaseRows: number; databases: number; alreadyMigrated: number };
+  counts: {
+    pages: number;
+    databaseRows: number;
+    databases: number;
+    /** Linked database views: shown as their source database, not migrated as databases. */
+    linkedViews: number;
+    /** Of those, views whose source database is not in the export (left as a note in the page). */
+    linkedViewsWithoutSource: number;
+    alreadyMigrated: number;
+  };
   unmappedUsers: Array<{ notionUserId: string; name?: string; email?: string }>;
   warningsByKind: Record<string, number>;
   warnings: ConvertWarning[];
@@ -33,14 +42,26 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
       },
       resolvePage: (id) => (store.has(id) ? { url: `planned:${id}` } : undefined),
       resolveDatabase: (id) => {
-        const db = store.databases.get(id);
-        return db ? { url: `planned:${id}`, isInline: db.isInline, title: db.title } : undefined;
+        const target = store.databaseTarget(id);
+        if (target.id === undefined) return undefined;
+        return { url: `planned:${target.id}`, isInline: target.isInline, title: store.databases.get(target.id)?.title };
+      },
+      isUnmigratedLinkedView: (id) => {
+        const target = store.databaseTarget(id);
+        return target.id === undefined && target.linkedView;
       },
       resolveMedia: (b) => (b._localFile ? { fileId: "planned", collection: "planned", fileName: b._localFile } : undefined),
     });
     convertPage(page.blocks, ctx);
     warnings.push(...ctx.warnings);
   }
+
+  for (const [dsId, dbs] of store.contested)
+    warnings.push({
+      pageId: [...dbs][0]!,
+      kind: "other",
+      message: `data source ${dsId} is listed by ${dbs.size} databases (${[...dbs].join(", ")}): the export predates linked-view detection, so the views would be migrated as copies. Run \`export --update\` first.`,
+    });
 
   const warningsByKind: Record<string, number> = {};
   for (const w of warnings) warningsByKind[w.kind] = (warningsByKind[w.kind] ?? 0) + 1;
@@ -72,6 +93,8 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
       pages: store.pages.size - rows,
       databaseRows: rows,
       databases: store.databases.size,
+      linkedViews: store.linkedViews.size,
+      linkedViewsWithoutSource: [...store.linkedViews.values()].filter((v) => !v.sourceId).length,
       alreadyMigrated: state.entries().length,
     },
     unmappedUsers: [...referencedUsers]
