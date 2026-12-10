@@ -7,6 +7,7 @@ import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
+import { listTopLevel } from "./notion/roots.js";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
 import { normalizeNotionId, notionIdLabel } from "./notion/ids.js";
@@ -148,6 +149,32 @@ program
     });
     await new NotionExporter(notion, { outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
     log("export done");
+  });
+
+program
+  .command("roots")
+  .description("list the top-level Notion pages and databases shared with the integration (candidates for notion.rootIds)")
+  .option("--write", "write their ids to notion.rootIds in the config file")
+  .action(async (o: { write?: boolean }) => {
+    const configPath = program.opts<{ config: string }>().config;
+    const config = await cfg();
+    const notion = createNotionClient({
+      token: await setting(SETTINGS.notionToken),
+      apiVersion: config.notion.apiVersion,
+      requestsPerSecond: config.notion.requestsPerSecond,
+      networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
+      log,
+    });
+    const roots = await listTopLevel(notion);
+    for (const r of roots) console.log(`${normalizeNotionId(r.id).replaceAll("-", "")}  ${r.kind.padEnd(8)}  ${r.title}${r.url ? `  ${r.url}` : ""}`);
+    log(`${roots.length} top-level objects shared with the integration`);
+    if (o.write) {
+      if (!roots.length) throw new Error("nothing to write: share the top-level pages with the integration first");
+      const raw = JSON.parse(await readFile(configPath, "utf8")) as { notion: { rootIds: string[] } };
+      raw.notion.rootIds = roots.map((r) => normalizeNotionId(r.id));
+      await writeFile(configPath, JSON.stringify(raw, null, 2) + "\n");
+      log(`wrote ${roots.length} ids to notion.rootIds in ${configPath}`);
+    }
   });
 
 program

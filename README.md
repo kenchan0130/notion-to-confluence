@@ -80,6 +80,10 @@ and databases that were shared with it, and everything under them.
    prompted (see below). Paste the token alone, with the input method set to direct input.
 5. **List the roots** in `notion.rootIds`: the ids of the top-level pages or databases to
    migrate (the 32 hex characters at the end of a Notion URL).
+   `n2c roots` lists the top-level pages and databases shared with the connection (for a
+   teamspace, the pages in its sidebar) with their ids; `n2c roots --write` puts them in
+   `notion.rootIds`. Notion has no connection setting for a whole teamspace: share each
+   top-level page (the Content access picker can select several at once).
 6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
    simply missing. `n2c sharing-report` shows who can open each object in Notion.
 
@@ -228,6 +232,7 @@ Content properties cannot be searched with CQL: that needs an index schema, whic
 ## Usage
 
 ```sh
+npm run n2c -- roots             # top-level pages shared with the connection; --write sets notion.rootIds
 npm run n2c -- export            # --resume skips what is already exported; --update re-exports only changes
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
