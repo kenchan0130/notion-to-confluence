@@ -90,6 +90,17 @@ export class ExportStore {
     for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId)) v.sourceId = undefined;
   }
 
+  /** Notion URLs of a linked view and of the database it shows (when known), for notes in pages. */
+  linkedViewLinks(id: string): { notionUrl: string; sourceNotionUrl?: string } | undefined {
+    const v = this.linkedViews.get(normalizeNotionId(id));
+    if (!v) return undefined;
+    const source = v.view.linkedView?.sourceDatabaseId;
+    const hex = (x: string) => x.replace(/-/g, "");
+    // The source's URL in the same form as the view's (www.notion.so/<id> or app.notion.com/p/<id>).
+    const sourceNotionUrl = source && v.view.url.includes(hex(v.view.id)) ? v.view.url.replace(hex(v.view.id), hex(source)) : undefined;
+    return { notionUrl: v.view.url, ...(sourceNotionUrl ? { sourceNotionUrl } : {}) };
+  }
+
   /**
    * The database to show for a database id in a page body: the database itself, or for a linked
    * view the database it shows (with the view's own inline flag). `undefined` when neither is

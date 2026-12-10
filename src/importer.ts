@@ -390,10 +390,7 @@ export class Importer {
         if (!url) return undefined;
         return { url, isInline: target.isInline, title: db ? this.titleOf(db) : undefined };
       },
-      isUnmigratedLinkedView: (notionId) => {
-        const target = this.d.store.databaseTarget(notionId);
-        return target.id === undefined && target.linkedView;
-      },
+      linkedView: (notionId) => this.d.store.linkedViewLinks(notionId),
       resolveMedia: (block: ExportedBlock) => {
         if (!block._localFile) return undefined;
         const m = state.get(page.id);

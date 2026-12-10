@@ -51,10 +51,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
         if (target.id === undefined) return undefined;
         return { url: `planned:${target.id}`, isInline: target.isInline, title: store.databases.get(target.id)?.title };
       },
-      isUnmigratedLinkedView: (id) => {
-        const target = store.databaseTarget(id);
-        return target.id === undefined && target.linkedView;
-      },
+      linkedView: (notionId) => store.linkedViewLinks(notionId),
       resolveMedia: (b) => (b._localFile ? { fileId: "planned", collection: "planned", fileName: b._localFile } : undefined),
     });
     convertPage(page.blocks, ctx);

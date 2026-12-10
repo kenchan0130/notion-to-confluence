@@ -6,6 +6,7 @@ import {
   databaseEmbed,
   doc,
   inlineContent,
+  link,
   macro,
   nodeText,
   paragraph,
@@ -114,10 +115,15 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       // child of this page). Full-page child database → link, as Notion shows it.
       const title = String(p.title ?? "");
       const db = ctx.resolveDatabase(b.id);
-      if (db) return db.isInline ? [databaseEmbed(db.url)] : [paragraph([{ type: "inlineCard", attrs: { url: db.url } }])];
-      if (ctx.isUnmigratedLinkedView?.(b.id)) {
+      const view = ctx.linkedView?.(b.id);
+      if (db) {
+        const shown = db.isInline ? databaseEmbed(db.url) : paragraph([{ type: "inlineCard", attrs: { url: db.url } }]);
+        // A linked view shows its source database; say so, since its filters and sorts are gone.
+        return view ? [linkedViewNote(view, { url: db.url, ...(db.title ? { title: db.title } : {}) }), shown] : [shown];
+      }
+      if (view) {
         ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `linked database view; its source database is not migrated: ${title || b.id}` });
-        return [paragraph([text(`🗂 ${title || "Linked database view"} (linked view of a database that is not migrated)`)])];
+        return [linkedViewNote(view)];
       }
       ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `database not migrated: ${title || b.id}` });
       return [paragraph([text(`🗂 ${title || b.id}`)])];
@@ -147,6 +153,26 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
         },
       ];
   }
+}
+
+/**
+ * What a reader needs where a Notion linked database view was: that it was a view, where its
+ * data now is (the migrated database), and the view itself in Notion.
+ */
+function linkedViewNote(view: { notionUrl: string; sourceNotionUrl?: string }, migrated?: { url: string; title?: string }): AdfNode {
+  const content: AdfNode[] = migrated
+    ? [
+        text("A Notion database view was here. It shows the database "),
+        text(migrated.title ?? "below", [link(migrated.url)]),
+        text(" without the view's filters and sorts. "),
+        text("Open the view in Notion", [link(view.notionUrl)]),
+      ]
+    : [
+        text("A Notion database view was here and could not be migrated: the database it shows is not part of the migration. "),
+        text("Open the view in Notion", [link(view.notionUrl)]),
+        ...(view.sourceNotionUrl ? [text(" · "), text("the database in Notion", [link(view.sourceNotionUrl)])] : []),
+      ];
+  return { type: "panel", attrs: { panelType: migrated ? "info" : "warning" }, content: [paragraph(content)] };
 }
 
 function convertList(type: string, items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
