@@ -238,4 +238,16 @@ describe("Notion AI meeting notes (transcription)", () => {
     expect(JSON.stringify(d)).toContain("decided X");
     expect(c.warnings).toEqual([]);
   });
+
+  it("unfolds the sections inside a list item and names unknown sections by position", () => {
+    const c = ctx();
+    const section = block("paragraph", { rich_text: [] }, [p(rt("text"))]);
+    const t = block("transcription", { title: [rt("Weekly")], children: {} }, [section]);
+    const d = convertPage([bullet("a", [t])], c);
+    const json = JSON.stringify(d);
+    expect(json).toContain("Section 1");
+    expect(json).toContain("text");
+    expect(json).not.toContain('"expand"');
+    expect(c.warnings.map((w) => w.kind)).toEqual(["degraded-nesting"]);
+  });
 });

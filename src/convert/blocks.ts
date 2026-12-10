@@ -158,13 +158,13 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
   }
 }
 
+/** Containers a panel may go into; elsewhere (list items, quotes, callouts) a note is a plain paragraph. */
+const PANEL_CONTAINERS = new Set<Container>(["doc", "layoutColumn", "expand", "nestedExpand", "tableCell"]);
+
 /**
  * What a reader needs where a Notion linked database view was: that it was a view, where its
  * data now is (the migrated database), and the view itself in Notion.
  */
-/** Containers a panel may go into; elsewhere (list items, quotes, callouts) a note is a plain paragraph. */
-const PANEL_CONTAINERS = new Set<Container>(["doc", "layoutColumn", "expand", "nestedExpand", "tableCell"]);
-
 function linkedViewNote(
   view: { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean },
   container: Container,
@@ -189,7 +189,9 @@ function linkedViewNote(
 /**
  * Notion AI meeting notes: a title, then the summary, notes and transcript sections (each a
  * block whose children hold the text). Each section becomes a toggle; inside a container where
- * a toggle cannot go, `expandNode` shows it unfolded.
+ * a toggle cannot go, `expandNode` shows it unfolded. An empty section is left out.
+ * The payload (`title`, `children.summary_block_id` / `notes_block_id` / `transcript_block_id`)
+ * was observed in a real export; a section it does not name is titled by its position.
  */
 function transcriptionNodes(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
   const p = payload(b) as Payload & { title?: RichText[]; children?: Record<string, string> };
@@ -200,11 +202,11 @@ function transcriptionNodes(b: ExportedBlock, ctx: ConvertContext, container: Co
   }
   const title = plainText(p.title);
   const out: AdfNode[] = [paragraph([text(`🎙 ${title || "AI meeting notes"}`, [{ type: "strong" }])])];
-  for (const section of b._children ?? []) {
-    const label = names[section.id.replace(/-/g, "")] ?? plainText(payload(section).rich_text);
+  for (const [i, section] of (b._children ?? []).entries()) {
+    const label = names[section.id.replace(/-/g, "")] || plainText(payload(section).rich_text) || `Section ${i + 1}`;
     // The section's own text is empty; its content is in its children.
     if (!section._children?.length) continue;
-    out.push(...expandNode(label || "Section", section, ctx, container));
+    out.push(...expandNode(label, section, ctx, container));
   }
   return out;
 }
