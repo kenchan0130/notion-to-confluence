@@ -53,14 +53,16 @@ describe("resolveLinkedViews", () => {
     const COL_X = id(302); // outside the export
     const src = source([
       { table: "block", id: V1!, value: { id: V1, type: "collection_view", collection_id: TASKS_DS } },
-      { table: "block", id: V2!, value: { id: V2, type: "collection_view", view_ids: [VIEW_REC] } },
+      { table: "block", id: V2!, value: { id: V2, type: "collection_view", view_ids: [id(199), VIEW_REC] } },
+      { table: "collection_view", id: id(199), value: { id: id(199), format: {} } },
       { table: "collection_view", id: VIEW_REC, value: { id: VIEW_REC, format: { collection_pointer: { id: PLAN_DS, table: "collection" } } } },
       { table: "block", id: V3!, value: { id: V3, format: { collection_pointer: { id: COL_P } } } },
       { table: "collection", id: COL_P, value: { id: COL_P, parent_id: PLAN, name: [["Plan 2026"]] } },
       { table: "block", id: V4!, value: { id: V4, collection_id: COL_N } },
       { table: "collection", id: COL_N, value: { id: COL_N, name: [["Tasks"]] } },
       { table: "block", id: V5!, value: { id: V5, collection_id: COL_X } },
-      { table: "collection", id: COL_X, value: { id: COL_X, parent_id: OTHER, name: [["Elsewhere"]] } },
+      // Named like an exported database, but its parent says otherwise.
+      { table: "collection", id: COL_X, value: { id: COL_X, parent_id: OTHER, name: [["Tasks"]] } },
       { table: "block", id: V6!, value: { id: V6, type: "collection_view" } },
     ]);
     const r = await resolveLinkedViews(s, src);

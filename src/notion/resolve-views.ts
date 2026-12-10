@@ -1,4 +1,5 @@
 import writeFileAtomic from "write-file-atomic";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExportStore } from "../export-store.js";
 import type { RecordSource } from "../sharing/records.js";
@@ -16,8 +17,9 @@ import type { ExportedDatabase } from "./model.js";
  *    hold `format.collection_pointer.id`;
  *  - a collection's id is the public API's data source id, and its `parent_id` is the database;
  *  - a collection's `name` is rich text in the internal form `[["text", ...]]`.
- * Views are matched by data source id, then by the collection's parent, then by a unique
- * database title equal to the collection's name (what Notion shows as "View of <name>").
+ * Views are matched by data source id, then by the collection's parent (exported or not), and
+ * only for a collection without a parent by a unique database title equal to its name (what
+ * Notion shows as "View of <name>").
  */
 export interface ResolveViewsResult {
   /** `outside export`: the source is known but not exported; pages then link it in Notion. */
@@ -43,20 +45,21 @@ export async function resolveLinkedViews(store: ExportStore, source: RecordSourc
   log(`reading ${views.length} linked views from Notion`);
 
   const blocks = new Map((await source.fetch(views.map((id) => ({ table: "block" as const, id })))).map((r) => [r.id, r.value]));
-  // Views whose block does not name the collection: read their first view record.
-  const viewIdOf = new Map<string, string>();
+  // Views whose block does not name the collection: read their view records.
+  const viewIdsOf = new Map<string, string[]>();
   for (const id of views) {
     const b = blocks.get(id);
-    const first = Array.isArray(b?.view_ids) ? str(b.view_ids[0]) : undefined;
-    if (b && !str(b.collection_id) && !pointerId(b) && first) viewIdOf.set(id, normalizeNotionId(first));
+    const ids = Array.isArray(b?.view_ids) ? b.view_ids.map(str).filter((x): x is string => !!x).map(normalizeNotionId) : [];
+    if (b && !str(b.collection_id) && !pointerId(b) && ids.length) viewIdsOf.set(id, ids);
   }
-  const viewRecords = viewIdOf.size
-    ? new Map((await source.fetch([...viewIdOf.values()].map((id) => ({ table: "collection_view" as const, id })))).map((r) => [r.id, r.value]))
+  const allViewIds = [...new Set([...viewIdsOf.values()].flat())];
+  const viewRecords = allViewIds.length
+    ? new Map((await source.fetch(allViewIds.map((id) => ({ table: "collection_view" as const, id })))).map((r) => [r.id, r.value]))
     : new Map<string, Rec>();
   const collectionOf = new Map<string, string>();
   for (const id of views) {
     const b = blocks.get(id);
-    const viaView = viewIdOf.has(id) ? pointerId(viewRecords.get(viewIdOf.get(id)!)) : undefined;
+    const viaView = (viewIdsOf.get(id) ?? []).map((v) => pointerId(viewRecords.get(v))).find((x) => !!x);
     const c = str(b?.collection_id) ?? pointerId(b) ?? viaView;
     if (c) collectionOf.set(id, normalizeNotionId(c));
   }
@@ -89,31 +92,35 @@ export async function resolveLinkedViews(store: ExportStore, source: RecordSourc
       result.resolved.push({ viewId, sourceDatabaseId: normalizeNotionId(parent), by: "parent" });
       continue;
     }
+    // A known parent outside the export is the answer: keep it, so the page can link it in Notion.
+    if (parent) {
+      result.resolved.push({ viewId, sourceDatabaseId: normalizeNotionId(parent), by: "outside export" });
+      continue;
+    }
+    // Last resort, for a collection read without a parent: a unique database of the same title.
     const name = internalText(col?.name).trim();
-    const named = name ? (byTitle.get(name) ?? []) : [];
+    const named = col && name ? (byTitle.get(name) ?? []) : [];
     if (named.length === 1) {
       result.resolved.push({ viewId, sourceDatabaseId: named[0]!, by: "name" });
       continue;
     }
-    const why = !col
-      ? `collection ${c} not readable`
-      : named.length > 1
-        ? `"${name}" matches ${named.length} databases`
-        : `source "${name || c}" is not in the export`;
-    // Known but not exported: keep it, so the page can link the database in Notion.
-    if (parent && named.length === 0) result.resolved.push({ viewId, sourceDatabaseId: normalizeNotionId(parent), by: "outside export" });
-    else result.unresolved.push({ viewId, reason: why });
+    result.unresolved.push({
+      viewId,
+      reason: !col ? `collection ${c} not readable` : named.length > 1 ? `"${name}" matches ${named.length} databases` : `source "${name || c}" is not in the export`,
+    });
   }
   return result;
 }
 
-/** Writes the found sources into the views' export files. */
+/** Writes the found sources into the views' export files (read again, so newer content is kept). */
 export async function saveResolvedViews(store: ExportStore, outDir: string, resolved: ResolveViewsResult["resolved"]): Promise<void> {
   const dir = exportPaths(outDir).databases;
   for (const r of resolved) {
     const view = store.linkedViews.get(r.viewId)?.view;
     if (!view) continue;
-    const out: ExportedDatabase = { ...view, linkedView: { sourceDatabaseId: r.sourceDatabaseId } };
-    await writeFileAtomic(join(dir, `${view.id}.json`), JSON.stringify(out, null, 2));
+    const file = join(dir, `${view.id}.json`);
+    const current = JSON.parse(await readFile(file, "utf8")) as ExportedDatabase;
+    const out: ExportedDatabase = { ...current, linkedView: { sourceDatabaseId: r.sourceDatabaseId } };
+    await writeFileAtomic(file, JSON.stringify(out, null, 2));
   }
 }
