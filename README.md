@@ -236,6 +236,7 @@ Content properties cannot be searched with CQL: that needs an index schema, whic
 ```sh
 npm run n2c -- roots             # top-level pages shared with the connection; --write sets notion.rootIds
 npm run n2c -- export            # --resume skips what is already exported; --update re-exports only changes
+npm run n2c -- resolve-views     # linked views whose source the API does not name (log in to Notion in the browser)
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
 npm run n2c -- import --dry-run
@@ -278,7 +279,7 @@ npm run n2c -- browser-check --database-url https://<site>.atlassian.net/wiki/sp
 | Standalone (full-page) database | Database in the page tree |
 | Inline database in a page body | Database created as a child of that page, embedded at the same position (ADF `native-embed:database`) |
 | Linked database view (`link_to_page`) | Embed of the already migrated database |
-| Linked database view placed in a page (a view of a database elsewhere) | A note saying a view was here, with links to the migrated database and to the view in Notion, then an embed of that database (a link for a full-page view); not a database of its own. If that database is not in the export (outside the roots, or not shared with the connection), a warning note with the view's Notion link (and the database's, when known) takes its place, and `plan` and `import` warn |
+| Linked database view placed in a page (a view of a database elsewhere) | A note saying a view was here, with links to the migrated database and to the view in Notion, then an embed of that database (a link for a full-page view); not a database of its own. If that database is not in the export (outside the roots, or not shared with the connection), a warning note with the view's Notion link (and the database's, when known) takes its place, and `plan` and `import` warn. The public API names no source for some views (Notion shows them as "View of <database>"); `n2c resolve-views` finds it through the Notion web app (ids first, then a unique database title) and records it in the export, where `export --update` keeps it |
 | Row pages and their sub-pages | Child pages of the database, linked to the entry through the `Page` column; sub-pages stay ordinary children |
 
 ### Field types

@@ -497,6 +497,15 @@ export class NotionExporter {
       if (skipped) this.log(`data source ${ref.id}: ${skipped} rows not exported (notion.maxRowsPerDatabase)`);
       dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds, ...(owner ? { databaseId: owner } : {}) });
     }
+    // A view's source found by `resolve-views` (the API does not name it) survives a re-export.
+    if (dataSources.length === 0 && !sourceDatabaseId && (await exists(dest))) {
+      try {
+        const before = JSON.parse(await readFile(dest, "utf8")) as ExportedDatabase;
+        sourceDatabaseId = before.linkedView?.sourceDatabaseId;
+      } catch {
+        // An unreadable file is simply replaced.
+      }
+    }
     const out: ExportedDatabase = {
       kind: "database",
       id,

@@ -8,6 +8,7 @@ import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
 import { listRoots } from "./notion/roots.js";
+import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
 import writeFileAtomic from "write-file-atomic";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
@@ -381,6 +382,41 @@ program
     });
     const r = await importer.releaseRestrictions();
     log(`restrictions: migration account removed from ${r.released}, kept on ${r.skipped} (no one else listed)`);
+  });
+
+program
+  .command("resolve-views")
+  .description("find the source database of linked views the API does not name (asks you to log in to Notion in a browser)")
+  .option("--dump", "also save the raw Notion responses to out/notion-views-raw (to check the parser)")
+  .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
+  .action(async (o: { dump?: boolean; fromDump?: string }) => {
+    const config = await cfg();
+    const store = await ExportStore.load(config.outDir);
+    let source: RecordSource;
+    let close = async () => undefined as void;
+    if (o.fromDump) source = await DumpRecordSource.load(o.fromDump);
+    else {
+      const s = await openNotionSession({
+        browser: browserOptions(config),
+        origin: config.sharing.notionOrigin,
+        dumpDir: o.dump ? join(config.outDir, "notion-views-raw") : undefined,
+        log,
+      });
+      source = s.source;
+      close = s.close;
+    }
+    try {
+      const r = await resolveLinkedViews(store, source, { log });
+      await saveResolvedViews(store, config.outDir, r.resolved);
+      const by: Record<string, number> = {};
+      for (const x of r.resolved) by[x.by] = (by[x.by] ?? 0) + 1;
+      log(`linked views: ${r.resolved.length} resolved (${Object.entries(by).map(([k, n]) => `${n} by ${k}`).join(", ") || "none"}), ${r.unresolved.length} not`);
+      for (const u of r.unresolved.slice(0, 20)) log(`  not resolved: ${u.viewId}: ${u.reason}`);
+      if (r.unresolved.length > 20) log(`  … and ${r.unresolved.length - 20} more`);
+      if (r.unresolved.length) process.exitCode = 1;
+    } finally {
+      await close();
+    }
   });
 
 program

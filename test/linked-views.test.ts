@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "@notionhq/client";
@@ -91,6 +91,12 @@ describe("export of linked database views", () => {
     expect(store.linkedViews.get(W)?.sourceId).toBeUndefined(); // X is not in the export
     expect(store.parentOf(store.pages.get(R1)!)).toBe(D);
     expect(store.staleExportProblem()).toBeUndefined();
+
+    // A source found later by resolve-views survives a re-export (the API still names none).
+    const file = join(outDir, "notion", "databases", `${U}.json`);
+    await writeFile(file, JSON.stringify({ ...(await read(U)), linkedView: { sourceDatabaseId: D } }));
+    await new NotionExporter(notion, { outDir, update: true }).run([P]);
+    expect((await read(U)).linkedView).toEqual({ sourceDatabaseId: D });
   });
 });
 
