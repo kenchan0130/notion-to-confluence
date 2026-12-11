@@ -86,8 +86,9 @@ export class Importer {
 
 
   async run(opts: ImportOptions = {}): Promise<void> {
-    // Before anything is created: a database this large is better split first (databaseSplits).
-    for (const e of largeDatabases(this.d.store)) this.d.log(`warning: ${describeLargeDatabase(e)}`);
+    // Databases still to be created: one this large is better split first (databaseSplits). A
+    // created one that grew too large fails with a 413 that says so.
+    for (const e of largeDatabases(this.d.store, (id) => !!this.d.state.get(id))) this.d.log(`warning: ${describeLargeDatabase(e)}`);
     try {
       await this.pass1(opts);
       await this.pass2(opts);

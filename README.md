@@ -311,7 +311,7 @@ Databases are processed in parallel (`--concurrency`); each runs in its own brow
 
 ### Splitting a large database (`databaseSplits`)
 
-A Confluence database that holds more than about 1 MB can no longer be read through the public API: `/fields` and `/entries` answer 413 `DATABASE_TOO_LARGE`. n2c needs those reads, so such a database fails on every run, and the failure says so. Size grows with rows times columns; one seen case was about 1.6 KB per row with the user and page columns still empty, so plan for well under 600 rows per database. `plan` and `import` estimate each database's size from its rows, fields and text, and warn about any estimated at 0.8 MB or more (calibrated on one database, so treat it as a rough guide). Split such a database into several Confluence databases before importing it:
+A Confluence database that holds more than about 1 MB can no longer be read through the public API: `/fields` and `/entries` answer 413 `DATABASE_TOO_LARGE`. n2c needs those reads, so such a database fails on every run, and the failure says so. Size grows with the filled cells: in one measured case each filled cell took about 225 bytes plus its text, so 13 filled columns come to about 3 KB per row, and such a database reaches 1 MB at about 300 rows. `plan` estimates each database's size from its filled cells and their text, and warns about any estimated at 0.8 MB or more; `import` does the same for databases it has yet to create. The estimate is calibrated on one database, so treat it as a rough guide. Split such a database into several Confluence databases before importing it:
 
 ```json
 "databaseSplits": [

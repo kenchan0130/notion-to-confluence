@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DATABASE_SIZE_WARNING, describeLargeDatabase, estimateDatabaseSize, largeDatabases } from "../src/db/size.js";
 import { ExportStore } from "../src/export-store.js";
+import { planFields } from "../src/db/schema.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -40,10 +41,12 @@ const row = (n: number, notes: string): ExportedPage =>
   }) as unknown as ExportedPage;
 
 describe("database size estimate", () => {
-  it("counts a cost per cell plus the UTF-8 text of the cells, not ids or styles", () => {
-    const e = estimateDatabaseSize(db([]), [row(1, "あいう")], 10);
-    // 10 cells × 200 bytes, "row 1" (5 bytes) and three 3-byte characters.
-    expect(e.bytes).toBe(10 * 200 + 5 + 9);
+  it("counts filled cells and their UTF-8 text, not empty cells, ids or styles", () => {
+    const { fields } = planFields(db([]));
+    const full = estimateDatabaseSize(db([]), [row(1, "あいう")], fields).bytes;
+    const empty = estimateDatabaseSize(db([]), [row(1, "")], fields).bytes;
+    // The Notes cell: 225 bytes and three 3-byte characters; an empty cell costs nothing.
+    expect(full - empty).toBe(225 + 9);
   });
 
   it("reports only databases near the limit, with what to do", () => {
