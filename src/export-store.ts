@@ -54,6 +54,12 @@ export class ExportStore {
     const id = normalizeNotionId(split.notionId);
     const db = this.databases.get(id);
     if (!db) throw new Error(`databaseSplits: database ${split.notionId} is not in the export`);
+    const dsIds = new Set(db.dataSources.map((ds) => normalizeNotionId(ds.id)));
+    const listed = new Set(db.dataSources.flatMap((ds) => ds.rowIds.map(normalizeNotionId)));
+    // A row page the database file does not list could not be placed in a part.
+    const stray = [...this.pages.values()].filter((p) => p.parent.type === "data_source_id" && p.parent.id && dsIds.has(normalizeNotionId(p.parent.id)) && !listed.has(p.id));
+    if (stray.length)
+      throw new Error(`databaseSplits for "${db.title}" (${db.id}): ${stray.length} row pages are not listed by the database (${stray.slice(0, 5).map((p) => p.id).join(", ")}); run \`export --update\``);
     const { parts, rowPart } = splitDatabase(db, split, (rowId) => this.pages.get(rowId));
     this.databases.delete(id);
     for (const p of parts) this.databases.set(p.id, p);
@@ -63,6 +69,7 @@ export class ExportStore {
   }
 
   private splitRefs?: string[];
+  private readonly splitRefCache = new Map<string, boolean>();
 
   /**
    * Whether a page's content names a split database or a linked view of one (as a link,
@@ -73,8 +80,13 @@ export class ExportStore {
     this.splitRefs ??= [...this.splits.keys()]
       .flatMap((db) => [db, ...[...this.linkedViews].filter(([, v]) => v.sourceId === db).map(([viewId]) => viewId)])
       .flatMap((id) => [id, compactNotionId(id)]);
-    const text = JSON.stringify([page.blocks, page.properties]).toLowerCase();
-    return this.splitRefs.some((id) => text.includes(id));
+    let hit = this.splitRefCache.get(page.id);
+    if (hit === undefined) {
+      const text = JSON.stringify([page.blocks, page.properties]).toLowerCase();
+      hit = this.splitRefs.some((id) => text.includes(id));
+      this.splitRefCache.set(page.id, hit);
+    }
+    return hit;
   }
 
   /**

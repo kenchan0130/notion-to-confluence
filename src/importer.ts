@@ -192,7 +192,11 @@ export class Importer {
     // objects on one level are independent and run in parallel (the client throttles requests).
     // A dry run stays sequential so its output reads in tree order.
     for (const level of this.levels(all)) await runPool(level, opts.dryRun ? 1 : this.d.config.confluence.concurrency, one);
-    if (this.splitMoves) log(`  ${opts.dryRun ? "[dry-run] would move" : "moved"} ${this.splitMoves} row pages under their part of a split database`);
+    if (this.splitMoves) log(
+        opts.dryRun
+          ? `  [dry-run] up to ${this.splitMoves} row pages to move under their part of a split database (where each page is now is checked when importing)`
+          : `  moved ${this.splitMoves} row pages under their part of a split database`,
+      );
     this.noteSplitOrigins();
   }
 

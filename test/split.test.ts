@@ -138,6 +138,17 @@ describe("databaseSplits", () => {
     expect(s.parentOf(s.pages.get(id(10))!)).toBe(partId(D, "after"));
   });
 
+  it("refuses ambiguous dates, databases listed twice and row pages the database does not list", () => {
+    const parse = (v: unknown) => ConfigSchema.shape.databaseSplits.safeParse(v).success;
+    const parts = (where: object) => [{ key: "a", titleSuffix: " a", where }, { key: "b", titleSuffix: " b" }];
+    expect(parse([{ notionId: D, parts: parts({ createdFrom: "2026-01-01" }) }])).toBe(true);
+    expect(parse([{ notionId: D, parts: parts({ createdFrom: "2026-01-01T00:00:00+09:00" }) }])).toBe(true);
+    expect(parse([{ notionId: D, parts: parts({ createdFrom: "2026-01-01T00:00:00" }) }])).toBe(false);
+    expect(parse([{ notionId: D, parts: parts({ createdFrom: "March 5 2026" }) }])).toBe(false);
+    expect(parse([{ notionId: D, parts: parts({}) }, { notionId: D.replace(/-/g, ""), parts: parts({}) }])).toBe(false);
+    expect(() => store([...rows, row(14, OPEN, "2025-03-01T00:00:00.000Z")])).toThrow(/1 row pages are not listed/);
+  });
+
   it("gives parts stable ids that are not Notion ids", () => {
     expect(partId(D, "open")).toBe(partId(D.replace(/-/g, ""), "open"));
     expect(partId(D, "open")).not.toBe(partId(D, "done-2025"));
@@ -160,11 +171,12 @@ describe("databaseSplits", () => {
     const VIEW = id(30);
     s.addDatabase({ ...db, id: VIEW, title: "", dataSources: [], linkedView: { sourceDatabaseId: D } });
     s.resolveLinkedViews();
-    const withBlocks = (blocks: unknown[]) => ({ ...page, id: id(40), blocks }) as unknown as ExportedPage;
+    let n = 40; // the answer is cached per page
+    const withBlocks = (blocks: unknown[]) => ({ ...page, id: id(n++), blocks }) as unknown as ExportedPage;
     expect(s.referencesSplit(withBlocks([{ type: "child_database", id: D }]))).toBe(true);
     expect(s.referencesSplit(withBlocks([{ type: "link_to_page", link_to_page: { database_id: VIEW.replace(/-/g, "") } }]))).toBe(true);
     expect(s.referencesSplit(withBlocks([{ type: "paragraph", text: `https://www.example.com/${D.replace(/-/g, "").toUpperCase()}` }]))).toBe(true);
-    expect(s.referencesSplit(withBlocks([{ type: "paragraph", id: id(41) }]))).toBe(false);
+    expect(s.referencesSplit(withBlocks([{ type: "paragraph", id: id(50) }]))).toBe(false);
   });
 
   it("applies rules that name the Notion database to its parts and rows", () => {
