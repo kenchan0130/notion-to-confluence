@@ -256,6 +256,7 @@ After the first migration, `export --update` re-reads only what changed in Notio
 - New pages, databases and rows are added. Databases are always re-read for their row lists.
 - Objects that are gone (deleted, archived, moved out of the roots, or no longer shared with the integration) are listed in `out/notion/update-report.json` and their files moved to `out/notion/removed/`. Nothing is deleted in Confluence: review the report and remove or archive those pages by hand.
 - `import` then rewrites the bodies whose Notion edit time changed (renaming pages renamed in Notion; database titles are not renamed), adds the new objects and rows, and repairs changed database values.
+- `import` also rewrites a body when one of its links or mentions now goes somewhere else, for example to a page migrated since (added to `rootIds`, or one that failed before). Links to Notion pages are recognized on `www.notion.so`, `app.notion.com`, `www.notion.com` and `*.notion.site`, and as `/<id>` paths. A state file written before n2c recorded where links went has no record of it: the first `import` with such a state rewrites, once, every body with a link to a migrated page or database (a child page counts).
 
 Main `import` options:
 

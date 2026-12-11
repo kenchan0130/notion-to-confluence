@@ -114,6 +114,9 @@ describe("mentions and links", () => {
       "01234567-89ab-cdef-0123-456789abcdef",
     );
     expect(notionIdFromUrl("https://example.com/0123456789abcdef0123456789abcdef")).toBeUndefined();
+    for (const host of ["app.notion.com/p", "www.notion.com/acme", "acme.notion.site"])
+      expect(notionIdFromUrl(`https://${host}/0123456789abcdef0123456789abcdef`)).toBe("01234567-89ab-cdef-0123-456789abcdef");
+    expect(notionIdFromUrl("https://www.notion.com/help/guides")).toBeUndefined();
   });
 });
 

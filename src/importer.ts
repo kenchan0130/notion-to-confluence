@@ -441,7 +441,9 @@ export class Importer {
       // Links and embeds of a database split after the page was written still point at the
       // database made before the split.
       if (!m.splitLinked && this.d.store.referencesSplit(o)) return true;
-      return m.bodyHash !== undefined && m.bodyHash !== bodyHash(o);
+      if (m.bodyHash !== undefined && m.bodyHash !== bodyHash(o)) return true;
+      // A link target migrated since the body was written, or a link not recognized before.
+      return (m.linksResolved ?? NO_LINKS) !== this.linksResolved(o);
     });
     log(`[2/3] page bodies: ${toWrite.length} to write, ${pages.length - toWrite.length} up to date`);
     if (opts.dryRun) return;
@@ -486,7 +488,8 @@ export class Importer {
     await this.applyRestrictions(obj.id, mapped.confluenceId, "page", true);
     await this.uploadAttachments(obj);
     const client = await this.d.authors.clientFor(obj);
-    const ctx = this.context(obj);
+    const links = new Map<string, string>();
+    const ctx = this.context(obj, links);
     const adf = convertPage(obj.blocks, ctx, this.d.authors.prefixNodes(obj));
     const current = await client.getPage(mapped.confluenceId);
     const write = (title: string) =>
@@ -514,39 +517,39 @@ export class Importer {
       notionLastEditedTime: obj.lastEditedTime,
       notionTitle: obj.title,
       bodyHash: bodyHash(obj),
+      linksResolved: linksKey(links),
     });
     await state.save();
   }
 
-  private context(page: ExportedPage): ConvertContext {
+  /**
+   * Where the links of a page go, as linksKey(): compared with the state to find bodies written
+   * before a link target was migrated.
+   */
+  private linksResolved(page: ExportedPage): string | undefined {
+    const links = new Map<string, string>();
+    try {
+      convertPage(page.blocks, { ...this.context(page, links), warn: () => {} });
+    } catch {
+      // Undefined: written again, so that the write reports the problem for this page alone.
+      return undefined;
+    }
+    return linksKey(links);
+  }
+
+  /** `links`: filled with each Notion id that resolves and where it goes. */
+  private context(page: ExportedPage, links?: Map<string, string>): ConvertContext {
     const { state, client, users } = this.d;
+    const record = <T extends { url: string } | undefined>(notionId: string, hit: T): T => {
+      if (hit) links?.set(normalizeNotionId(notionId), hit.url);
+      return hit;
+    };
     return {
       pageId: page.id,
       codeBlockStyle: this.d.config.convert.codeBlockStyle,
       resolveUser: (id, name) => users.resolve(id, name),
-      resolvePage: (notionId) => {
-        // A link to a linked view goes to the database it shows.
-        const view = this.d.store.linkedViews.get(normalizeNotionId(notionId));
-        const id = view ? view.sourceId && this.d.store.canonicalId(view.sourceId) : this.d.store.canonicalId(notionId);
-        if (!id) return undefined;
-        const m = state.get(id);
-        if (!m) return undefined;
-        if (m.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
-        if (m.kind === "database") return this.resolveDatabaseUrl(id);
-        return { url: client.pageUrl(m.confluenceId) };
-      },
-      resolveDatabase: (notionId) => {
-        // A linked view resolves to the database it shows.
-        const target = this.d.store.databaseTarget(notionId);
-        if (target.id === undefined) return undefined;
-        const id = target.id;
-        const m = state.get(id);
-        if (!m || m.kind !== "database") return undefined;
-        const db = this.d.store.databases.get(id);
-        const url = m.webui ? `${client.baseUrl}/wiki${m.webui}` : this.resolveDatabaseUrl(id)?.url;
-        if (!url) return undefined;
-        return { url, isInline: target.isInline, title: db ? this.titleOf(db) : undefined };
-      },
+      resolvePage: (notionId) => record(notionId, this.resolvePageUrl(notionId)),
+      resolveDatabase: (notionId) => record(notionId, this.resolveDatabaseEmbed(notionId)),
       linkedView: (notionId) => this.d.store.linkedViewLinks(notionId),
       resolveMedia: (block: ExportedBlock) => {
         if (!block._localFile) return undefined;
@@ -557,6 +560,32 @@ export class Importer {
       },
       warn: (w) => this.warnings.push({ pageId: page.id, ...w }),
     };
+  }
+
+  /** The Confluence URL of a migrated page or database; undefined when it is not migrated. */
+  private resolvePageUrl(notionId: string): { url: string } | undefined {
+    const { state, client } = this.d;
+    // A link to a linked view goes to the database it shows.
+    const view = this.d.store.linkedViews.get(normalizeNotionId(notionId));
+    const id = view ? view.sourceId && this.d.store.canonicalId(view.sourceId) : this.d.store.canonicalId(notionId);
+    const m = id ? state.get(id) : undefined;
+    if (m?.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
+    if (m?.kind === "database") return this.resolveDatabaseUrl(id!);
+    return m ? { url: client.pageUrl(m.confluenceId) } : undefined;
+  }
+
+  /** A migrated database to embed; a linked view resolves to the database it shows. */
+  private resolveDatabaseEmbed(notionId: string): { url: string; isInline: boolean; title?: string } | undefined {
+    const { state, client } = this.d;
+    const target = this.d.store.databaseTarget(notionId);
+    if (target.id === undefined) return undefined;
+    const id = target.id;
+    const m = state.get(id);
+    if (!m || m.kind !== "database") return undefined;
+    const db = this.d.store.databases.get(id);
+    const url = m.webui ? `${client.baseUrl}/wiki${m.webui}` : this.resolveDatabaseUrl(id)?.url;
+    if (!url) return undefined;
+    return { url, isInline: target.isInline, title: db ? this.titleOf(db) : undefined };
   }
 
   private async uploadAttachments(page: ExportedPage) {
@@ -818,6 +847,15 @@ export async function withUniqueTitle<T>(
 
 async function fileHash(path: string): Promise<string> {
   return createHash("sha256").update(await readFile(path)).digest("hex");
+}
+
+/** linksKey() of a page without resolved links. */
+const NO_LINKS = linksKey(new Map());
+
+/** Where a body's links went, in a form to compare (see ObjectState.linksResolved). */
+export function linksKey(links: ReadonlyMap<string, string>): string {
+  const sorted = [...links].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(sorted)).digest("hex");
 }
 
 /** What a body write depends on from the export: a change means the body must be written again. */

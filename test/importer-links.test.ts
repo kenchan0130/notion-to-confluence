@@ -1,0 +1,80 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { ConfigSchema } from "../src/config.js";
+import { ExportStore } from "../src/export-store.js";
+import { Importer, bodyHash, linksKey } from "../src/importer.js";
+import type { ExportedPage } from "../src/notion/model.js";
+import { MigrationState } from "../src/state.js";
+import { p, rt } from "./fixtures.js";
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const A = id(1);
+const B = id(2);
+
+const page = (pid: string, title: string, blocks: ExportedPage["blocks"]): ExportedPage => ({
+  kind: "page",
+  id: pid,
+  url: `https://www.example.com/${pid}`,
+  title,
+  parent: { type: "workspace" },
+  createdTime: "2025-01-01T00:00:00.000Z",
+  createdBy: "u",
+  lastEditedTime: "2025-01-01T00:00:00.000Z",
+  lastEditedBy: "u",
+  properties: {},
+  blocks,
+  comments: [],
+} as unknown as ExportedPage);
+
+describe("page bodies written again for their links", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+
+  const setup = async () => {
+    const dir = await mkdtemp(join(tmpdir(), "n2c-links-"));
+    dirs.push(dir);
+    const a = page(A, "A", [p(rt("see B", {}, `https://app.notion.com/p/${B.replaceAll("-", "")}`))]);
+    const b = page(B, "B", []);
+    const store = new ExportStore();
+    store.addPage(a);
+    store.addPage(b);
+    const state = await MigrationState.load(join(dir, "state.json"));
+    const written = { bodyWritten: true, commentsWritten: [], notionLastEditedTime: a.lastEditedTime, notionTitle: "A", bodyHash: bodyHash(a) };
+    state.set(A, { kind: "page", confluenceId: "10", ...written });
+    const logs: string[] = [];
+    const client = { baseUrl: "https://example.atlassian.net", pageUrl: (cid: string) => `https://example.atlassian.net/wiki/pages/${cid}` };
+    const imp = new Importer({
+      config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }),
+      store,
+      state,
+      client,
+      spaces: { spaceIdFor: () => "1" },
+      log: (m: string) => logs.push(m),
+    } as never);
+    const toWrite = async () => {
+      logs.length = 0;
+      await imp.pass2({ dryRun: true });
+      return Number(/(\d+) to write/.exec(logs.join("\n"))?.[1]);
+    };
+    // B is written and has no links of its own.
+    const markB = () => state.set(B, { kind: "page", confluenceId: "20", ...written, notionTitle: "B", bodyHash: bodyHash(b) });
+    return { state, toWrite, markB };
+  };
+
+  it("leaves a body whose links still go nowhere new", async () => {
+    const { toWrite } = await setup();
+    expect(await toWrite()).toBe(0);
+  });
+
+  it("writes a body again once a page it links to is migrated, then not again", async () => {
+    const { state, toWrite, markB } = await setup();
+    markB();
+    expect(await toWrite()).toBe(1);
+    state.update(A, { linksResolved: linksKey(new Map([[B, "https://example.atlassian.net/wiki/pages/20"]])) });
+    expect(await toWrite()).toBe(0);
+  });
+});
