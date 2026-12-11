@@ -321,7 +321,9 @@ export class DatabaseUi {
       await cell.click({ position: { x: 8, y: 8 }, ...(timeout ? { timeout } : {}) });
     } catch (e) {
       // Not there: the grid re-rendered and the row left the DOM (or never came back).
-      if (e instanceof Error && e.name === "TimeoutError" && !(await cell.count())) throw new CellGoneError();
+      // Not clickable in time: the grid re-rendered and the row left the DOM, or the cell is
+      // there but not yet stable. Either way the caller reads the grid again and retries.
+      if (e instanceof Error && e.name === "TimeoutError") throw new CellMissedError((await cell.count()) === 0);
       throw e;
     }
     if (!(await isEditing(cell))) return;
@@ -365,7 +367,7 @@ export class DatabaseUi {
   async scrollGrid(by?: number): Promise<boolean> {
     const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`);
     const lastIndex = () => rows.evaluateAll((els, attr) => Math.max(-1, ...els.map((e) => Number(e.getAttribute(attr)))), GRID.rowIndexAttr);
-    const box = () =>
+    const box = (d: number) =>
       this.frame.locator(GRID.grid).first().evaluate((el, d) => {
         // The table itself does not scroll; its nearest scrollable ancestor does.
         let p: HTMLElement | null = el as HTMLElement;
@@ -374,9 +376,9 @@ export class DatabaseUi {
         const before = b.scrollTop;
         if (d) b.scrollBy({ top: d, behavior: "instant" });
         return { moved: b.scrollTop !== before, atEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 2, height: b.clientHeight };
-      }, by ?? 0);
+      }, d);
     if (by !== undefined) {
-      const { moved } = await box();
+      const { moved } = await box(by);
       await this.page.waitForTimeout(300);
       await rows.first().waitFor({ timeout: 2000 }).catch(() => undefined);
       return moved;
@@ -394,7 +396,9 @@ export class DatabaseUi {
         await this.page.waitForTimeout(100);
         if ((await lastIndex()) > last) return true;
       }
-      if ((await box()).atEnd) return false;
+      if ((await box(0)).atEnd) return false;
+      // Not at the bottom, yet nothing new: nudge the scroll so the grid renders again.
+      await box(40);
     }
     return false;
   }
@@ -511,10 +515,10 @@ export const AI_OVERLAY_SCRIPT = `(function (cfg) {
 })(${JSON.stringify(AI_OVERLAY)});
 `;
 
-/** The cell to click is not in the grid's DOM (its row was re-rendered away). */
-export class CellGoneError extends Error {
-  constructor() {
-    super("the cell is no longer in the grid");
-    this.name = "CellGoneError";
+/** The cell to click could not be clicked in time: gone from the DOM (re-rendered away) or not yet stable. */
+export class CellMissedError extends Error {
+  constructor(readonly gone: boolean) {
+    super(gone ? "the cell is no longer in the grid" : "the cell did not become clickable");
+    this.name = "CellMissedError";
   }
 }

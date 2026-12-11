@@ -7,7 +7,7 @@ import type { MigrationState } from "../state.js";
 import type { UserDirectory } from "../users.js";
 import type { ExportStore } from "../export-store.js";
 import type { BrowserBackend } from "../browser/backend.js";
-import { CellGoneError, DatabaseUi } from "../browser/db-ui.js";
+import { CellMissedError, DatabaseUi } from "../browser/db-ui.js";
 import { runPool } from "../browser/pool.js";
 import { normalizeNotionId } from "../notion/ids.js";
 import { chunk } from "es-toolkit";
@@ -475,8 +475,9 @@ export class DatabaseMigrator {
         // cell is gone and the click waits in vain. Read the rows again instead of failing.
         await ui.pasteAt(ui.cell(run[0]!.entryId, startFieldId), pasteTable(run.map((r) => htmlRow(rowByEntry.get(r.entryId)!))), 5000);
       } catch (e) {
-        if (!(e instanceof CellGoneError) || ++missed > 10) throw e;
-        await new Promise((r) => setTimeout(r, 500)); // let the grid settle, then read it again
+        if (!(e instanceof CellMissedError) || ++missed > 10) throw e;
+        // Move the grid a little so it renders afresh, then read it again.
+        await ui.scrollGrid(missed % 2 ? -40 : 40);
         continue;
       }
       missed = 0; // counts misses in a row
