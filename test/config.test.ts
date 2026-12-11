@@ -76,6 +76,8 @@ describe("ConfigSchema", () => {
 describe("loadConfig", () => {
   it("reads relative paths relative to the config file", async () => {
     const root = await mkdtemp(join(tmpdir(), "n2c-config-"));
+    const cwd = process.cwd();
+    process.chdir(root); // away from any out/ or state of the working directory
     try {
       const dir = join(root, "spaces", "a");
       await mkdir(dir, { recursive: true });
@@ -86,18 +88,37 @@ describe("loadConfig", () => {
           notion: {},
           confluence: { spaceId: "1" },
           userMapPath: "../shared/user-map.csv",
-          statePath: "/abs/state.json",
-          browser: { executablePath: "bin/chrome", lightpanda: { binaryPath: "lightpanda" } },
+          statePath: resolve(root, "abs", "state.json"),
+          browser: { executablePath: "chrome", lightpanda: { binaryPath: "lightpanda" } },
         }),
       );
       const c = await loadConfig(file);
       expect(resolve(c.outDir)).toBe(join(dir, "out"));
       expect(resolve(c.userMapPath!)).toBe(join(root, "spaces", "shared", "user-map.csv"));
-      expect(c.statePath).toBe("/abs/state.json");
-      expect(resolve(c.browser.executablePath!)).toBe(join(dir, "bin", "chrome"));
+      expect(c.statePath).toBe(resolve(root, "abs", "state.json"));
+      // Playwright does not search PATH: always a path. Lightpanda by bare name is a PATH lookup.
+      expect(resolve(c.browser.executablePath!)).toBe(join(dir, "chrome"));
       // A bare command name stays a PATH lookup.
       expect(c.browser.lightpanda?.binaryPath).toBe("lightpanda");
     } finally {
+      process.chdir(cwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stops when the state is still where it was before, rather than starting afresh", async () => {
+    const root = await mkdtemp(join(tmpdir(), "n2c-config-"));
+    const cwd = process.cwd();
+    try {
+      await mkdir(join(root, "cfg"));
+      await writeFile(join(root, "cfg", "n2c.config.json"), JSON.stringify({ notion: {}, confluence: { spaceId: "1" } }));
+      await writeFile(join(root, "n2c.state.json"), "{}");
+      process.chdir(root);
+      await expect(loadConfig(join("cfg", "n2c.config.json"))).rejects.toThrow(/statePath "n2c.state.json" is now read relative to the config file/);
+      await writeFile(join(root, "cfg", "n2c.state.json"), "{}"); // moved (or a copy) next to the config
+      await expect(loadConfig(join("cfg", "n2c.config.json"))).resolves.toBeDefined();
+    } finally {
+      process.chdir(cwd);
       await rm(root, { recursive: true, force: true });
     }
   });
