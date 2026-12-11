@@ -356,7 +356,8 @@ export class DatabaseUi {
       while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
       const box = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
       const before = box.scrollTop;
-      box.scrollBy(0, d ?? Math.max(100, Math.floor(box.clientHeight * 0.8)));
+      // Instant, so scrollTop has moved when it is read (smooth scrolling would still be at the start).
+      box.scrollBy({ top: d ?? Math.max(100, Math.floor(box.clientHeight * 0.8)), behavior: "instant" });
       return box.scrollTop !== before;
     }, by);
     await this.page.waitForTimeout(300);

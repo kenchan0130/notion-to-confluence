@@ -1,7 +1,7 @@
 import pWaitFor, { TimeoutError } from "p-wait-for";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type ConfluenceClient, errorStatus } from "../confluence/client.js";
+import { type ConfluenceClient, isNotFound } from "../confluence/client.js";
 import type { ExportedDatabase, ExportedPage } from "../notion/model.js";
 import type { MigrationState } from "../state.js";
 import type { UserDirectory } from "../users.js";
@@ -208,8 +208,10 @@ export class DatabaseMigrator {
     const w = await backend.openWorker();
     try {
       let ui = await DatabaseUi.open(w.page, this.dbUrl(job));
-      await this.waitForReadApi(job, say);
       const flags = state.get(job.db.id)?.db ?? {};
+      // Only for a database not set up yet: one that was readable before and now answers 404
+      // (e.g. deleted) fails at once instead of holding a browser for minutes.
+      if (!flags.fieldsDefined) await this.waitForReadApi(job, say);
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
       let appended = false;
@@ -266,10 +268,10 @@ export class DatabaseMigrator {
         if (told) say("the database read API answers now");
         return;
       } catch (e) {
-        if (errorStatus(e) !== 404 || Date.now() >= deadline) throw e;
-        if (!told) say(`the database read API answers 404; keeping the database open and retrying for up to ${Math.round((deadline - Date.now()) / 60_000)} minutes`);
+        if (!isNotFound(e) || Date.now() >= deadline) throw e;
+        if (!told) say(`the database read API answers 404; keeping the database open and retrying for up to ${Math.ceil((deadline - Date.now()) / 1000)} s`);
         told = true;
-        await new Promise((r) => setTimeout(r, 10_000));
+        await new Promise((r) => setTimeout(r, Math.min(10_000, Math.max(0, deadline - Date.now()))));
       }
     }
   }
