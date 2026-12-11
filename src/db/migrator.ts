@@ -7,7 +7,7 @@ import type { MigrationState } from "../state.js";
 import type { UserDirectory } from "../users.js";
 import type { ExportStore } from "../export-store.js";
 import type { BrowserBackend } from "../browser/backend.js";
-import { DatabaseUi } from "../browser/db-ui.js";
+import { CellMissedError, DatabaseUi } from "../browser/db-ui.js";
 import { runPool } from "../browser/pool.js";
 import { normalizeNotionId } from "../notion/ids.js";
 import { chunk } from "es-toolkit";
@@ -450,10 +450,11 @@ export class DatabaseMigrator {
         const target = c.relationTargetDatabaseId ? this.d.state.get(normalizeNotionId(c.relationTargetDatabaseId))?.confluenceId : undefined;
         return pasteCell(v, this.d.urls, { entryDatabaseId: target });
       });
-    // Down the grid; at the end, back to the top for one more round: rows rendered late while
-    // scrolling are picked up then.
+    // Down the grid, row by row as it renders (see scrollGrid); at the end, back to the top for
+    // one more round, for rows that were skipped.
     let rounds = 1;
     let steps = 0;
+    let missed = 0;
     const maxSteps = 50 + job.rows.length * 2; // safety net, far above what a grid needs
     while (todo.size && steps++ < maxSteps) {
       const visible = (await ui.visibleEntries()).filter((v) => todo.has(v.entryId));
@@ -469,7 +470,17 @@ export class DatabaseMigrator {
         if (run.length >= this.d.pasteChunkRows || v.index !== run.at(-1)!.index + 1) break;
         run.push(v);
       }
-      await ui.pasteAt(ui.cell(run[0]!.entryId, startFieldId), pasteTable(run.map((r) => htmlRow(rowByEntry.get(r.entryId)!))));
+      try {
+        // A row can leave the DOM between reading and clicking it (the grid re-renders): then the
+        // cell is gone and the click waits in vain. Read the rows again instead of failing.
+        await ui.pasteAt(ui.cell(run[0]!.entryId, startFieldId), pasteTable(run.map((r) => htmlRow(rowByEntry.get(r.entryId)!))), 5000);
+      } catch (e) {
+        if (!(e instanceof CellMissedError) || ++missed > 10) throw e;
+        // Move the grid a little so it renders afresh, then read it again.
+        await ui.scrollGrid(missed % 2 ? -40 : 40);
+        continue;
+      }
+      missed = 0; // counts misses in a row
       for (const r of run) todo.delete(r.entryId);
       this.d.log(`  database "${job.db.title}": pasted ${total - todo.size}/${total} rows`);
     }

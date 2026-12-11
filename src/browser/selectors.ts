@@ -85,6 +85,8 @@ export const GRID = {
   columnHeader: '[data-testid="table-layout-header-cell"]',
   /** Entry id of a body row. */
   entryIdAttr: "data-entry-id",
+  /** Position of a rendered row in the grid (0-based). */
+  rowIndexAttr: "data-row-index",
   /** Header checkbox that selects every row: it has no accessible name, so click its label. Verified 2026-12-07. */
   selectAllRowsLabel: "#selections-header-checkbox-label",
   /** "Add entry" button below the grid. */
