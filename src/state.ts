@@ -86,6 +86,10 @@ export class MigrationState {
     return next;
   }
 
+  delete(notionId: string): void {
+    delete this.data.objects[notionId];
+  }
+
   entries(): Array<[string, MappedObject]> {
     return Object.entries(this.data.objects);
   }

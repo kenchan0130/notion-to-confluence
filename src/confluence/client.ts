@@ -365,9 +365,15 @@ export class ConfluenceClient {
     return { id: required(d.id, "database id"), title: d.title ?? input.title, _links: (d as { _links?: { webui?: string; base?: string } })._links };
   }
 
-  async getDatabase(id: string): Promise<{ id: string; title: string; authorId?: string; parentId?: string }> {
+  async getDatabase(id: string): Promise<{ id: string; title: string; authorId?: string; parentId?: string; status?: string }> {
     const d = await this.call("get database", () => this.v2.database.getDatabaseById({ id: asNumber(id) }));
-    return { id: required(d.id, "database id"), title: d.title ?? "", authorId: d.authorId ?? undefined, parentId: d.parentId ?? undefined };
+    return {
+      id: required(d.id, "database id"),
+      title: d.title ?? "",
+      authorId: d.authorId ?? undefined,
+      parentId: d.parentId ?? undefined,
+      status: d.status ?? undefined,
+    };
   }
 
   /**

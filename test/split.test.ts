@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.js";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
@@ -186,5 +186,93 @@ describe("databaseSplits", () => {
     expect(hit?.rule).toBe(rule);
     // The hit names the part, which is in the store (e.g. for the owner of an ownerOnly rule).
     expect(s.databases.has(hit!.at)).toBe(true);
+  });
+});
+
+describe("the database made before a split", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    const { rm } = await import("node:fs/promises");
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+  const setup = async (getDatabase: () => Promise<{ status?: string }>) => {
+    const { MigrationState } = await import("../src/state.js");
+    const { Importer } = await import("../src/importer.js");
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "n2c-split-"));
+    dirs.push(dir);
+    const state = await MigrationState.load(join(dir, "state.json"));
+    state.set(D, { kind: "database", confluenceId: "100" });
+    const logs: string[] = [];
+    const s = store(rows);
+    const imp = new Importer({ config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }), store: s, state, client: { getDatabase }, spaces: { spaceIdFor: () => "1" }, log: (m: string) => logs.push(m) } as never);
+    imp.goneRecheckMs = 0;
+    return { imp, state, logs, s };
+  };
+  const notFound = async () => {
+    const { HTTPError } = await import("ky");
+    throw new HTTPError(new Response("", { status: 404 }), new Request("https://example.com/x"), {} as never);
+  };
+
+  it("is named while it exists", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "current" }));
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeDefined();
+    expect(logs.join("\n")).toMatch(/database 100 was made .* no longer uses it/);
+  });
+
+  it.each([
+    ["trashed", async () => ({ status: "trashed" })],
+    ["deleted", notFound],
+  ])("leaves the state file once %s, and is named no more", async (_, getDatabase) => {
+    const { imp, state, logs } = await setup(getDatabase);
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeUndefined();
+    expect(logs.join("\n")).toMatch(/database 100, made .* removed it from the state file/);
+    logs.length = 0;
+    await imp.noteSplitOrigins(false);
+    expect(logs).toEqual([]);
+  });
+
+  it("stays while it is only a draft, or a 404 does not repeat", async () => {
+    for (const getDatabase of [
+      async () => ({ status: "draft" }),
+      (() => {
+        let n = 0;
+        return async () => (n++ === 0 ? notFound() : { status: "current" });
+      })(),
+    ]) {
+      const { imp, state } = await setup(getDatabase as never);
+      await imp.noteSplitOrigins(false);
+      expect(state.get(D)).toBeDefined();
+    }
+  });
+
+  it("warns, and stays, when row pages may have gone with it", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "trashed" }));
+    state.set(id(12), { kind: "database-row", confluenceId: "200" }); // a row not moved yet
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeDefined();
+    expect(logs.join("\n")).toMatch(/warning: .* 1 row pages have not moved .* restore it from the trash/);
+  });
+
+  it("never stops the import when the check itself fails", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "trashed" }));
+    state.save = async () => {
+      throw new Error("disk full");
+    };
+    await imp.noteSplitOrigins(false);
+    expect(logs.join("\n")).toMatch(/could not check database 100 .*disk full[\s\S]*database 100 was made/);
+  });
+
+  it("is only named in a dry run (no requests)", async () => {
+    const { imp, state, logs } = await setup(async () => {
+      throw new Error("no request in a dry run");
+    });
+    await imp.noteSplitOrigins(true);
+    expect(state.get(D)).toBeDefined();
+    expect(logs).toHaveLength(1);
   });
 });

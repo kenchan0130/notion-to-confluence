@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Config } from "./config.js";
-import { errorBodyText, errorStatus, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
+import { errorBodyText, errorStatus, isNotFound, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
 import { doc, paragraph, text } from "./convert/adf.js";
 import { convertPage } from "./convert/blocks.js";
 import type { ConvertContext, ConvertWarning } from "./convert/context.js";
@@ -201,18 +201,27 @@ export class Importer {
           ? `  [dry-run] up to ${this.splitMoves} row pages to move under their part of a split database (where each page is now is checked when importing)`
           : `  moved ${this.splitMoves} row pages under their part of a split database`,
       );
-    this.noteSplitOrigins();
+    await this.noteSplitOrigins(!!opts.dryRun);
   }
 
   /**
    * A database made before its Notion database was split is no longer used (nothing reads or
-   * writes it). Say so, so it can be deleted once its row pages have moved.
+   * writes it). While it exists, say so, so it can be deleted once its row pages have moved.
+   * Once it is deleted or in the trash, drop it from the state file, so this is said no more.
    */
-  private noteSplitOrigins() {
-    const { store, state, log } = this.d;
+  async noteSplitOrigins(dryRun: boolean) {
+    const { store, state, log, client } = this.d;
     for (const [notionId, parts] of store.splits) {
       const old = state.get(notionId);
       if (!old) continue;
+      if (!dryRun) {
+        try {
+          if (await this.dropIfGone(notionId, parts, old.confluenceId)) continue;
+        } catch (e) {
+          // Housekeeping only: it never stops the import.
+          log(`  could not check database ${old.confluenceId} (made before the split of ${notionId}): ${(e as Error).message}`);
+        }
+      }
       const titles = parts.map((p) => `"${this.titleOf(store.databases.get(p)!)}"`).join(", ");
       log(
         `  database ${old.confluenceId} was made for Notion database ${notionId} before it was split into ${titles}; ` +
@@ -220,6 +229,59 @@ export class Importer {
       );
     }
   }
+
+  /** Drops the pre-split database from state once it is deleted; true when it was handled (dropped or warned). */
+  private async dropIfGone(notionId: string, parts: string[], confluenceDbId: string): Promise<boolean> {
+    const { store, state, log } = this.d;
+    const gone = await this.whyGone(confluenceDbId);
+    // Row pages not yet placed under their part may still sit under the old database. A
+    // recorded parentId is set only after a move was read back (placeSplitRow); a row with no
+    // state entry was never created, so it cannot be under the old database.
+    const partIds = new Set(parts.map((p) => state.get(p)?.confluenceId).filter(Boolean));
+    const unmoved = [...store.pages.values()].filter((p) => {
+      const part = this.splitPartOf(p);
+      const m = state.get(p.id);
+      return part && parts.includes(part) && m && !(m.parentId && partIds.has(m.parentId));
+    }).length;
+    if (gone && unmoved) {
+      log(
+        `  warning: database ${confluenceDbId}, made for Notion database ${notionId} before it was split, ${gone}, ` +
+          `but ${unmoved} row pages have not moved under their part yet and may have gone with it: restore it from the trash, then run import again`,
+      );
+      return true;
+    }
+    if (gone) {
+      state.delete(notionId);
+      await state.save();
+      log(`  database ${confluenceDbId}, made for Notion database ${notionId} before it was split, ${gone}: removed it from the state file`);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * TODO(verify): a trashed database reads with status "trashed" (as pages do), not as a 404.
+   * Why a database counts as deleted ("is in the trash", "no longer exists"), or undefined when
+   * it exists or that is not certain. A 404 can also come from a read that lags or a lost
+   * permission, so it counts only when a second read a few seconds later says the same.
+   */
+  private async whyGone(confluenceDbId: string): Promise<string | undefined> {
+    const status = async () => {
+      try {
+        return (await this.d.client.getDatabase(confluenceDbId)).status ?? "current";
+      } catch (e) {
+        return isNotFound(e) ? "not found" : "unknown"; // any other error: only a note, leave it
+      }
+    };
+    const first = await status();
+    if (first === "trashed") return "is in the trash";
+    if (first !== "not found") return undefined;
+    await new Promise((r) => setTimeout(r, this.goneRecheckMs));
+    return (await status()) === "not found" ? "no longer exists" : undefined;
+  }
+
+  /** Pause before a database that answered 404 is read again (see whyGone). */
+  goneRecheckMs = 5000;
 
   /** The part (of a split database) a row belongs to, or undefined. */
   private splitPartOf(obj: ExportedPage | ExportedDatabase): string | undefined {
