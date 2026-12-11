@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { Prompter } from "./util/prompt.js";
 
@@ -171,9 +173,46 @@ export const ConfigSchema = z.object({
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
+/**
+ * Reads and checks a config file. Relative paths in it (outDir, statePath, userMapPath, browser.executablePath, and
+ * lightpanda.binaryPath unless a bare command name) are relative to the file, so a directory per space can hold its config,
+ * export, state and user map side by side and be run from anywhere with `-c`.
+ */
 export async function loadConfig(path: string): Promise<Config> {
-  const raw = JSON.parse(await readFile(path, "utf8"));
-  return ConfigSchema.parse(raw);
+  const parsed = ConfigSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  const config = resolveConfigPaths(parsed, dirname(path));
+  // Before, these were relative to the working directory. Stop rather than start an empty state
+  // next to the config while the old one sits here: the import would create duplicates.
+  for (const key of ["statePath", "outDir"] as const) {
+    const before = parsed[key];
+    if (isAbsolute(before) || resolve(before) === resolve(config[key])) continue;
+    if (existsSync(before) && !existsSync(config[key]))
+      throw new Error(
+        `${key} "${before}" is now read relative to the config file, as ${config[key]}, which does not exist, while ${before} does here. ` +
+          `Move it next to the config, or give an absolute path.`,
+      );
+  }
+  return config;
+}
+
+/** Makes the paths of a parsed config relative to `baseDir` (kept short: relative to the working directory). */
+export function resolveConfigPaths(config: Config, baseDir: string): Config {
+  const at = (p: string) => (isAbsolute(p) ? p : relative(process.cwd(), resolve(baseDir, p)) || ".");
+  // A bare command name ("lightpanda") is looked up on PATH, not a file next to the config.
+  // Playwright's executablePath is not looked up on PATH, so it is always a path.
+  const program = (p: string) => (/[\\/]/.test(p) ? at(p) : p);
+  const lightpanda = config.browser.lightpanda;
+  return {
+    ...config,
+    outDir: at(config.outDir),
+    statePath: at(config.statePath),
+    ...(config.userMapPath !== undefined ? { userMapPath: at(config.userMapPath) } : {}),
+    browser: {
+      ...config.browser,
+      ...(config.browser.executablePath !== undefined ? { executablePath: at(config.browser.executablePath) } : {}),
+      ...(lightpanda ? { lightpanda: { ...lightpanda, ...(lightpanda.binaryPath !== undefined ? { binaryPath: program(lightpanda.binaryPath) } : {}) } } : {}),
+    },
+  };
 }
 
 /** A value the CLI needs: read from an environment variable, otherwise asked on the terminal. */

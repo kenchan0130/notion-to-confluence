@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { resolveBaseUrl, resolveSetting, SETTINGS } from "../src/config.js";
+import { ConfigSchema, loadConfig, resolveBaseUrl, resolveConfigPaths, resolveSetting, SETTINGS } from "../src/config.js";
 import type { Prompter } from "../src/util/prompt.js";
 
 const noTty: Prompter = async () => undefined;
@@ -67,5 +70,61 @@ describe("ConfigSchema", () => {
     const { ConfigSchema } = await import("../src/config.js");
     const c = ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } });
     expect(c.notion.rootIds).toEqual([]);
+  });
+});
+
+describe("loadConfig", () => {
+  it("reads relative paths relative to the config file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "n2c-config-"));
+    const cwd = process.cwd();
+    process.chdir(root); // away from any out/ or state of the working directory
+    try {
+      const dir = join(root, "spaces", "a");
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, "n2c.config.json");
+      await writeFile(
+        file,
+        JSON.stringify({
+          notion: {},
+          confluence: { spaceId: "1" },
+          userMapPath: "../shared/user-map.csv",
+          statePath: resolve(root, "abs", "state.json"),
+          browser: { executablePath: "chrome", lightpanda: { binaryPath: "lightpanda" } },
+        }),
+      );
+      const c = await loadConfig(file);
+      expect(resolve(c.outDir)).toBe(join(dir, "out"));
+      expect(resolve(c.userMapPath!)).toBe(join(root, "spaces", "shared", "user-map.csv"));
+      expect(c.statePath).toBe(resolve(root, "abs", "state.json"));
+      // Playwright does not search PATH: always a path. Lightpanda by bare name is a PATH lookup.
+      expect(resolve(c.browser.executablePath!)).toBe(join(dir, "chrome"));
+      // A bare command name stays a PATH lookup.
+      expect(c.browser.lightpanda?.binaryPath).toBe("lightpanda");
+    } finally {
+      process.chdir(cwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stops when the state is still where it was before, rather than starting afresh", async () => {
+    const root = await mkdtemp(join(tmpdir(), "n2c-config-"));
+    const cwd = process.cwd();
+    try {
+      await mkdir(join(root, "cfg"));
+      await writeFile(join(root, "cfg", "n2c.config.json"), JSON.stringify({ notion: {}, confluence: { spaceId: "1" } }));
+      await writeFile(join(root, "n2c.state.json"), "{}");
+      process.chdir(root);
+      await expect(loadConfig(join("cfg", "n2c.config.json"))).rejects.toThrow(/statePath "n2c.state.json" is now read relative to the config file/);
+      await writeFile(join(root, "cfg", "n2c.state.json"), "{}"); // moved (or a copy) next to the config
+      await expect(loadConfig(join("cfg", "n2c.config.json"))).resolves.toBeDefined();
+    } finally {
+      process.chdir(cwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves paths as they were for a config in the working directory", () => {
+    const c = resolveConfigPaths(ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" }, userMapPath: "user-map.csv" }), ".");
+    expect([c.outDir, c.statePath, c.userMapPath]).toEqual(["out", "n2c.state.json", "user-map.csv"]);
   });
 });

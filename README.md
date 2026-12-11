@@ -350,7 +350,22 @@ That is why `auto` runs a self-check first (iframe, grid, paste events) and fall
 
 ## Configuration
 
-See `n2c.config.example.json`. Main keys:
+See `n2c.config.example.json`. Relative paths in the config file (`outDir`, `statePath`, `userMapPath`, `browser.executablePath`, `browser.lightpanda.binaryPath`) are relative to the file itself (a bare `lightpanda.binaryPath` such as `lightpanda` is still looked up on `PATH`). Paths given on the command line (`--from-dump`, `--dump`) stay relative to the working directory. Before, they were relative to the working directory: a config kept elsewhere and run with `-c` now reads and writes next to itself, and n2c logs where. If the state or export is still where it was and not yet next to the config, n2c stops and says so instead of starting afresh. The Confluence login is not part of this: it is stored per site (OS keyring, or `.n2c/` with `--insecure-file-store`) and shared by every space. So each space can have a directory of its own, holding its config, export, state and user map, and be run with `-c` (`spaces/` is git-ignored):
+
+```
+spaces/
+  sales/
+    n2c.config.json      # "outDir": "out", "statePath": "n2c.state.json", "userMapPath": "../user-map.csv"
+    n2c.state.json
+    out/
+  user-map.csv           # shared by every space
+```
+
+```sh
+npm run n2c -- -c spaces/sales/n2c.config.json export
+```
+
+Main keys:
 
 | Key | Meaning |
 |---|---|

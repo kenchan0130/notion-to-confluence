@@ -7,6 +7,7 @@ coverage/
 # Local data: exports, migration state, settings and credentials
 out/
 .n2c/
+spaces/
 n2c.config.json
 n2c.state.json
 *.state.json
