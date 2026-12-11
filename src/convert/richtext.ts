@@ -28,10 +28,10 @@ const BG_COLORS: Record<string, string> = {
   red: "#ffebe6",
 };
 
-/** Extract a Notion page id from a notion.so / notion.site URL or a "/<id>" path. */
+/** Extract a Notion page id from a notion.so / notion.com / notion.site URL or a "/<id>" path. */
 export function notionIdFromUrl(href: string): string | undefined {
   // Only links into Notion itself (or workspace-relative paths) refer to Notion pages.
-  const isNotionLink = href.startsWith("/") || /^https?:\/\/([^/]+\.)?notion\.(so|site)\//i.test(href);
+  const isNotionLink = href.startsWith("/") || /^https?:\/\/([^/]+\.)?notion\.(so|com|site)\//i.test(href);
   return isNotionLink ? (extractNotionId(href) ?? undefined) : undefined;
 }
 
