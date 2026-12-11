@@ -526,9 +526,14 @@ export class Importer {
    * Where the links of a page go, as linksKey(): compared with the state to find bodies written
    * before a link target was migrated.
    */
-  private linksResolved(page: ExportedPage): string {
+  private linksResolved(page: ExportedPage): string | undefined {
     const links = new Map<string, string>();
-    convertPage(page.blocks, { ...this.context(page, links), warn: () => {} });
+    try {
+      convertPage(page.blocks, { ...this.context(page, links), warn: () => {} });
+    } catch {
+      // Undefined: written again, so that the write reports the problem for this page alone.
+      return undefined;
+    }
     return linksKey(links);
   }
 
