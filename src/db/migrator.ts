@@ -1,7 +1,7 @@
 import pWaitFor, { TimeoutError } from "p-wait-for";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ConfluenceClient } from "../confluence/client.js";
+import { type ConfluenceClient, errorStatus } from "../confluence/client.js";
 import type { ExportedDatabase, ExportedPage } from "../notion/model.js";
 import type { MigrationState } from "../state.js";
 import type { UserDirectory } from "../users.js";
@@ -57,6 +57,8 @@ export interface MigratorDeps {
   /** Public API reads lag behind UI writes (observed 10s+). */
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
+  /** How long a database that answers 404 to the read API is kept open and polled (default 3 minutes). */
+  readApiWaitMs?: number;
 }
 
 
@@ -206,6 +208,7 @@ export class DatabaseMigrator {
     const w = await backend.openWorker();
     try {
       let ui = await DatabaseUi.open(w.page, this.dbUrl(job));
+      await this.waitForReadApi(job, say);
       const flags = state.get(job.db.id)?.db ?? {};
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
@@ -246,6 +249,29 @@ export class DatabaseMigrator {
     const confluenceId = targetId ? this.d.state.get(targetId)?.confluenceId : undefined;
     if (!confluenceId) throw new Error(`entry link "${f.name}": its target database was not created`);
     return (await this.d.client.getDatabase(confluenceId)).title;
+  }
+
+  /**
+   * A new database can answer 404 to the read API for a while, even on Premium. It became
+   * readable some minutes after it was opened in a browser (seen 2026-12-10 and 2026-12-11), so
+   * the database stays open here while the API is polled.
+   * TODO(verify): whether keeping it open in this browser is what makes it readable.
+   */
+  private async waitForReadApi(job: DbJob, say: (m: string) => void) {
+    const deadline = Date.now() + (this.d.readApiWaitMs ?? 180_000);
+    let told = false;
+    for (;;) {
+      try {
+        await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
+        if (told) say("the database read API answers now");
+        return;
+      } catch (e) {
+        if (errorStatus(e) !== 404 || Date.now() >= deadline) throw e;
+        if (!told) say(`the database read API answers 404; keeping the database open and retrying for up to ${Math.round((deadline - Date.now()) / 60_000)} minutes`);
+        told = true;
+        await new Promise((r) => setTimeout(r, 10_000));
+      }
+    }
   }
 
   private async fieldsPresent(job: DbJob, fields: FieldPlan[]): Promise<boolean> {
@@ -433,15 +459,19 @@ export class DatabaseMigrator {
         const target = c.relationTargetDatabaseId ? this.d.state.get(normalizeNotionId(c.relationTargetDatabaseId))?.confluenceId : undefined;
         return pasteCell(v, this.d.urls, { entryDatabaseId: target });
       });
-    let idle = 0;
-    while (todo.size) {
+    // Down the grid; at the end, back to the top for one more round: rows rendered late while
+    // scrolling are picked up then.
+    let rounds = 1;
+    let steps = 0;
+    const maxSteps = 50 + job.rows.length * 2; // safety net, far above what a grid needs
+    while (todo.size && steps++ < maxSteps) {
       const visible = (await ui.visibleEntries()).filter((v) => todo.has(v.entryId));
       if (!visible.length) {
-        if (++idle > 3 + Math.ceil(job.rows.length / 10)) break;
-        await ui.scrollGrid();
+        if (await ui.scrollGrid()) continue;
+        if (++rounds > 2) break;
+        await ui.scrollGrid(-1e7);
         continue;
       }
-      idle = 0;
       // The first run of adjacent rows (by grid row index), capped at the chunk size.
       const run = [visible[0]!];
       for (const v of visible.slice(1)) {
