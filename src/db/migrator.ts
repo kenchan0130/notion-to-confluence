@@ -1,7 +1,7 @@
 import pWaitFor, { TimeoutError } from "p-wait-for";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ConfluenceClient } from "../confluence/client.js";
+import { type ConfluenceClient, isNotFound } from "../confluence/client.js";
 import type { ExportedDatabase, ExportedPage } from "../notion/model.js";
 import type { MigrationState } from "../state.js";
 import type { UserDirectory } from "../users.js";
@@ -57,6 +57,8 @@ export interface MigratorDeps {
   /** Public API reads lag behind UI writes (observed 10s+). */
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
+  /** How long a database that answers 404 to the read API is kept open and polled (default 3 minutes). */
+  readApiWaitMs?: number;
 }
 
 
@@ -207,6 +209,21 @@ export class DatabaseMigrator {
     try {
       let ui = await DatabaseUi.open(w.page, this.dbUrl(job));
       const flags = state.get(job.db.id)?.db ?? {};
+      // A new database can answer 404 to the read API for a while; it became readable minutes
+      // after being opened in a browser (seen 2026-12-10 and 2026-12-11), so it stays open while
+      // the API is polled. Only before its fields are defined: a set-up database that answers 404
+      // (e.g. deleted) fails at once. TODO(verify): whether keeping it open here is what helps.
+      if (!flags.fieldsDefined) {
+        const waited = await waitWhileNotFound(() => this.d.client.getAllDatabaseFields(job.confluenceDbId), {
+          timeoutMs: this.d.readApiWaitMs ?? 180_000,
+          onWait: (s) => say(`the database read API answers 404; keeping the database open and retrying for up to ${s} s`),
+        });
+        // The page sat idle meanwhile: start again from a fresh one.
+        if (waited) {
+          say("the database read API answers now");
+          ui = await DatabaseUi.open(w.page, this.dbUrl(job));
+        }
+      }
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
       let appended = false;
@@ -433,15 +450,19 @@ export class DatabaseMigrator {
         const target = c.relationTargetDatabaseId ? this.d.state.get(normalizeNotionId(c.relationTargetDatabaseId))?.confluenceId : undefined;
         return pasteCell(v, this.d.urls, { entryDatabaseId: target });
       });
-    let idle = 0;
-    while (todo.size) {
+    // Down the grid; at the end, back to the top for one more round: rows rendered late while
+    // scrolling are picked up then.
+    let rounds = 1;
+    let steps = 0;
+    const maxSteps = 50 + job.rows.length * 2; // safety net, far above what a grid needs
+    while (todo.size && steps++ < maxSteps) {
       const visible = (await ui.visibleEntries()).filter((v) => todo.has(v.entryId));
       if (!visible.length) {
-        if (++idle > 3 + Math.ceil(job.rows.length / 10)) break;
-        await ui.scrollGrid();
+        if (await ui.scrollGrid()) continue;
+        // At the end. A grid that never scrolled away from the top has nothing more to show.
+        if (++rounds > 2 || !(await ui.scrollGrid(-1e7))) break;
         continue;
       }
-      idle = 0;
       // The first run of adjacent rows (by grid row index), capped at the chunk size.
       const run = [visible[0]!];
       for (const v of visible.slice(1)) {
@@ -549,4 +570,29 @@ export function csvLayout(headers: string[], cols: FieldPlan[]): Array<{ header:
   const missing = cols.filter((c) => !headers.includes(c.name)).map((c) => c.name);
   if (missing.length) throw new Error(`columns missing from the database: ${missing.join(", ")}`);
   return headers.map((header) => ({ header, field: cols.find((c) => c.name === header) }));
+}
+
+/**
+ * Calls `read` until it stops answering "not found", for up to `timeoutMs`. Returns whether it
+ * had to wait. Gives up quietly on other errors: they are not what this waits for, and the
+ * steps after it read the API again and report them. Throws the 404 once the time is up.
+ */
+export async function waitWhileNotFound(
+  read: () => Promise<unknown>,
+  opts: { timeoutMs: number; intervalMs?: number; onWait?: (secondsLeft: number) => void },
+): Promise<boolean> {
+  const deadline = Date.now() + opts.timeoutMs;
+  let waited = false;
+  for (;;) {
+    try {
+      await read();
+      return waited;
+    } catch (e) {
+      if (!isNotFound(e)) return waited;
+      if (Date.now() >= deadline) throw e;
+      if (!waited) opts.onWait?.(Math.ceil((deadline - Date.now()) / 1000));
+      waited = true;
+      await new Promise((r) => setTimeout(r, Math.min(opts.intervalMs ?? 10_000, Math.max(0, deadline - Date.now()))));
+    }
+  }
 }

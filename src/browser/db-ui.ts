@@ -344,14 +344,26 @@ export class DatabaseUi {
     }, html);
   }
 
-  async scrollGrid(by = 800) {
+  /**
+   * Scrolls the grid by `by` pixels, or by default by 80% of its visible height: the grid renders
+   * only the rows in view, so a longer step skips rows that never render (seen 2026-12-11 with a
+   * fixed 800 px step). Returns whether it moved (false at the end).
+   */
+  async scrollGrid(by?: number): Promise<boolean> {
     // The table itself does not scroll; its nearest scrollable ancestor does.
-    await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+    const moved = await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
       let p: HTMLElement | null = el as HTMLElement;
       while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-      (p ?? document.scrollingElement ?? document.body).scrollBy(0, d);
+      const box = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
+      const before = box.scrollTop;
+      // Instant, so scrollTop has moved when it is read (smooth scrolling would still be at the start).
+      box.scrollBy({ top: d ?? Math.max(100, Math.floor(box.clientHeight * 0.8)), behavior: "instant" });
+      return box.scrollTop !== before;
     }, by);
     await this.page.waitForTimeout(300);
+    // Rows render after the scroll; give a slow grid up to 2 s to show some.
+    await this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}]`).first().waitFor({ timeout: 2000 }).catch(() => undefined);
+    return moved;
   }
 }
 
