@@ -215,26 +215,11 @@ export class Importer {
       const old = state.get(notionId);
       if (!old) continue;
       if (!dryRun) {
-        const gone = await this.whyGone(old.confluenceId);
-        // Row pages not yet placed under their part may still sit under the old database.
-        const partIds = new Set(parts.map((p) => state.get(p)?.confluenceId).filter(Boolean));
-        const unmoved = [...store.pages.values()].filter((p) => {
-          const part = this.splitPartOf(p);
-          const m = state.get(p.id);
-          return part && parts.includes(part) && m && !(m.parentId && partIds.has(m.parentId));
-        }).length;
-        if (gone && unmoved) {
-          log(
-            `  warning: database ${old.confluenceId}, made for Notion database ${notionId} before it was split, ${gone}, ` +
-              `but ${unmoved} row pages have not moved under their part yet and may have gone with it: restore it from the trash, then run import again`,
-          );
-          continue;
-        }
-        if (gone) {
-          state.delete(notionId);
-          await state.save();
-          log(`  database ${old.confluenceId}, made for Notion database ${notionId} before it was split, ${gone}: removed it from the state file`);
-          continue;
+        try {
+          if (await this.dropIfGone(notionId, parts, old.confluenceId)) continue;
+        } catch (e) {
+          // Housekeeping only: it never stops the import.
+          log(`  could not check database ${old.confluenceId} (made before the split of ${notionId}): ${(e as Error).message}`);
         }
       }
       const titles = parts.map((p) => `"${this.titleOf(store.databases.get(p)!)}"`).join(", ");
@@ -245,7 +230,37 @@ export class Importer {
     }
   }
 
+  /** Drops the pre-split database from state once it is deleted; true when it was handled (dropped or warned). */
+  private async dropIfGone(notionId: string, parts: string[], confluenceDbId: string): Promise<boolean> {
+    const { store, state, log } = this.d;
+    const gone = await this.whyGone(confluenceDbId);
+    // Row pages not yet placed under their part may still sit under the old database. A
+    // recorded parentId is set only after a move was read back (placeSplitRow); a row with no
+    // state entry was never created, so it cannot be under the old database.
+    const partIds = new Set(parts.map((p) => state.get(p)?.confluenceId).filter(Boolean));
+    const unmoved = [...store.pages.values()].filter((p) => {
+      const part = this.splitPartOf(p);
+      const m = state.get(p.id);
+      return part && parts.includes(part) && m && !(m.parentId && partIds.has(m.parentId));
+    }).length;
+    if (gone && unmoved) {
+      log(
+        `  warning: database ${confluenceDbId}, made for Notion database ${notionId} before it was split, ${gone}, ` +
+          `but ${unmoved} row pages have not moved under their part yet and may have gone with it: restore it from the trash, then run import again`,
+      );
+      return true;
+    }
+    if (gone) {
+      state.delete(notionId);
+      await state.save();
+      log(`  database ${confluenceDbId}, made for Notion database ${notionId} before it was split, ${gone}: removed it from the state file`);
+      return true;
+    }
+    return false;
+  }
+
   /**
+   * TODO(verify): a trashed database reads with status "trashed" (as pages do), not as a 404.
    * Why a database counts as deleted ("is in the trash", "no longer exists"), or undefined when
    * it exists or that is not certain. A 404 can also come from a read that lags or a lost
    * permission, so it counts only when a second read a few seconds later says the same.

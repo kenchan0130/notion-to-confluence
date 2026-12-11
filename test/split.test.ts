@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.js";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
@@ -190,13 +190,20 @@ describe("databaseSplits", () => {
 });
 
 describe("the database made before a split", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    const { rm } = await import("node:fs/promises");
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
   const setup = async (getDatabase: () => Promise<{ status?: string }>) => {
     const { MigrationState } = await import("../src/state.js");
     const { Importer } = await import("../src/importer.js");
     const { mkdtemp } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const state = await MigrationState.load(join(await mkdtemp(join(tmpdir(), "n2c-split-")), "state.json"));
+    const dir = await mkdtemp(join(tmpdir(), "n2c-split-"));
+    dirs.push(dir);
+    const state = await MigrationState.load(join(dir, "state.json"));
     state.set(D, { kind: "database", confluenceId: "100" });
     const logs: string[] = [];
     const s = store(rows);
@@ -249,6 +256,15 @@ describe("the database made before a split", () => {
     await imp.noteSplitOrigins(false);
     expect(state.get(D)).toBeDefined();
     expect(logs.join("\n")).toMatch(/warning: .* 1 row pages have not moved .* restore it from the trash/);
+  });
+
+  it("never stops the import when the check itself fails", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "trashed" }));
+    state.save = async () => {
+      throw new Error("disk full");
+    };
+    await imp.noteSplitOrigins(false);
+    expect(logs.join("\n")).toMatch(/could not check database 100 .*disk full[\s\S]*database 100 was made/);
   });
 
   it("is only named in a dry run (no requests)", async () => {
