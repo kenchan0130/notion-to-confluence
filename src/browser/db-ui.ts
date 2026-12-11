@@ -361,6 +361,8 @@ export class DatabaseUi {
       return box.scrollTop !== before;
     }, by);
     await this.page.waitForTimeout(300);
+    // Rows render after the scroll; give a slow grid up to 2 s to show some.
+    await this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}]`).first().waitFor({ timeout: 2000 }).catch(() => undefined);
     return moved;
   }
 }

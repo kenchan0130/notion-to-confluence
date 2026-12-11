@@ -209,9 +209,21 @@ export class DatabaseMigrator {
     try {
       let ui = await DatabaseUi.open(w.page, this.dbUrl(job));
       const flags = state.get(job.db.id)?.db ?? {};
-      // Only for a database not set up yet: one that was readable before and now answers 404
-      // (e.g. deleted) fails at once instead of holding a browser for minutes.
-      if (!flags.fieldsDefined) await this.waitForReadApi(job, say);
+      // A new database can answer 404 to the read API for a while; it became readable minutes
+      // after being opened in a browser (seen 2026-12-10 and 2026-12-11), so it stays open while
+      // the API is polled. Only before its fields are defined: a set-up database that answers 404
+      // (e.g. deleted) fails at once. TODO(verify): whether keeping it open here is what helps.
+      if (!flags.fieldsDefined) {
+        const waited = await waitWhileNotFound(() => this.d.client.getAllDatabaseFields(job.confluenceDbId), {
+          timeoutMs: this.d.readApiWaitMs ?? 180_000,
+          onWait: (s) => say(`the database read API answers 404; keeping the database open and retrying for up to ${s} s`),
+        });
+        // The page sat idle meanwhile: start again from a fresh one.
+        if (waited) {
+          say("the database read API answers now");
+          ui = await DatabaseUi.open(w.page, this.dbUrl(job));
+        }
+      }
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
       let appended = false;
@@ -251,29 +263,6 @@ export class DatabaseMigrator {
     const confluenceId = targetId ? this.d.state.get(targetId)?.confluenceId : undefined;
     if (!confluenceId) throw new Error(`entry link "${f.name}": its target database was not created`);
     return (await this.d.client.getDatabase(confluenceId)).title;
-  }
-
-  /**
-   * A new database can answer 404 to the read API for a while, even on Premium. It became
-   * readable some minutes after it was opened in a browser (seen 2026-12-10 and 2026-12-11), so
-   * the database stays open here while the API is polled.
-   * TODO(verify): whether keeping it open in this browser is what makes it readable.
-   */
-  private async waitForReadApi(job: DbJob, say: (m: string) => void) {
-    const deadline = Date.now() + (this.d.readApiWaitMs ?? 180_000);
-    let told = false;
-    for (;;) {
-      try {
-        await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
-        if (told) say("the database read API answers now");
-        return;
-      } catch (e) {
-        if (!isNotFound(e) || Date.now() >= deadline) throw e;
-        if (!told) say(`the database read API answers 404; keeping the database open and retrying for up to ${Math.ceil((deadline - Date.now()) / 1000)} s`);
-        told = true;
-        await new Promise((r) => setTimeout(r, Math.min(10_000, Math.max(0, deadline - Date.now()))));
-      }
-    }
   }
 
   private async fieldsPresent(job: DbJob, fields: FieldPlan[]): Promise<boolean> {
@@ -470,8 +459,8 @@ export class DatabaseMigrator {
       const visible = (await ui.visibleEntries()).filter((v) => todo.has(v.entryId));
       if (!visible.length) {
         if (await ui.scrollGrid()) continue;
-        if (++rounds > 2) break;
-        await ui.scrollGrid(-1e7);
+        // At the end. A grid that never scrolled away from the top has nothing more to show.
+        if (++rounds > 2 || !(await ui.scrollGrid(-1e7))) break;
         continue;
       }
       // The first run of adjacent rows (by grid row index), capped at the chunk size.
@@ -581,4 +570,29 @@ export function csvLayout(headers: string[], cols: FieldPlan[]): Array<{ header:
   const missing = cols.filter((c) => !headers.includes(c.name)).map((c) => c.name);
   if (missing.length) throw new Error(`columns missing from the database: ${missing.join(", ")}`);
   return headers.map((header) => ({ header, field: cols.find((c) => c.name === header) }));
+}
+
+/**
+ * Calls `read` until it stops answering "not found", for up to `timeoutMs`. Returns whether it
+ * had to wait. Gives up quietly on other errors: they are not what this waits for, and the
+ * steps after it read the API again and report them. Throws the 404 once the time is up.
+ */
+export async function waitWhileNotFound(
+  read: () => Promise<unknown>,
+  opts: { timeoutMs: number; intervalMs?: number; onWait?: (secondsLeft: number) => void },
+): Promise<boolean> {
+  const deadline = Date.now() + opts.timeoutMs;
+  let waited = false;
+  for (;;) {
+    try {
+      await read();
+      return waited;
+    } catch (e) {
+      if (!isNotFound(e)) return waited;
+      if (Date.now() >= deadline) throw e;
+      if (!waited) opts.onWait?.(Math.ceil((deadline - Date.now()) / 1000));
+      waited = true;
+      await new Promise((r) => setTimeout(r, Math.min(opts.intervalMs ?? 10_000, Math.max(0, deadline - Date.now()))));
+    }
+  }
 }
