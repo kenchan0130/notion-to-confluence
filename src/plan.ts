@@ -1,4 +1,5 @@
 import { convertPage } from "./convert/blocks.js";
+import { rowPropertiesPrefix } from "./convert/properties.js";
 import { createContext, type ConvertWarning } from "./convert/context.js";
 import type { ExportStore } from "./export-store.js";
 import type { MigrationState } from "./state.js";
@@ -57,7 +58,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
       linkedView: (notionId) => store.linkedViewLinks(notionId),
       resolveMedia: (b) => (b._localFile ? { fileId: "planned", collection: "planned", fileName: b._localFile } : undefined),
     });
-    convertPage(page.blocks, ctx);
+    convertPage(page.blocks, ctx, rowPropertiesPrefix(page, store, ctx));
     warnings.push(...ctx.warnings);
   }
 

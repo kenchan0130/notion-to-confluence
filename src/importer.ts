@@ -7,7 +7,7 @@ import { doc, paragraph, text, type AdfNode } from "./convert/adf.js";
 import { convertPage } from "./convert/blocks.js";
 import type { ConvertContext, ConvertWarning } from "./convert/context.js";
 import { convertRichText } from "./convert/richtext.js";
-import { propertiesTable } from "./convert/properties.js";
+import { isRowWithoutDatabase, rowPropertiesPrefix } from "./convert/properties.js";
 import type { AuthorStrategy } from "./authors.js";
 import type { DatabaseWriter } from "./databases.js";
 import { baseTitle, fitTitle, planTitles } from "./titles.js";
@@ -443,6 +443,8 @@ export class Importer {
       // database made before the split.
       if (!m.splitLinked && this.d.store.referencesSplit(o)) return true;
       if (m.bodyHash !== undefined && m.bodyHash !== bodyHash(o)) return true;
+      // Written before row pages without their database got the properties table.
+      if (!m.rowProperties && isRowWithoutDatabase(o, this.d.store)) return true;
       // A link target migrated since the body was written, or a link not recognized before.
       return (m.linksResolved ?? NO_LINKS) !== this.linksResolved(o);
     });
@@ -519,6 +521,7 @@ export class Importer {
       notionTitle: obj.title,
       bodyHash: bodyHash(obj),
       linksResolved: linksKey(links),
+      ...(isRowWithoutDatabase(obj, this.d.store) ? { rowProperties: true } : {}),
     });
     await state.save();
   }
@@ -544,9 +547,7 @@ export class Importer {
    * its properties as a table at the top: there is no database entry to hold them.
    */
   private rowProperties(page: ExportedPage, ctx: ConvertContext): AdfNode[] {
-    if (page.parent.type !== "data_source_id" || this.d.store.parentOf(page)) return [];
-    const table = propertiesTable(page, ctx);
-    return table ? [table] : [];
+    return rowPropertiesPrefix(page, this.d.store, ctx);
   }
 
   /** `links`: filled with each Notion id that resolves and where it goes. */

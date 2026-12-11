@@ -89,7 +89,7 @@ and databases that were shared with it, and everything under them.
    A root can also be a single row page of a database that is not migrated (say, the few rows
    other pages link to). It becomes a page; its properties, which no database entry holds,
    are shown as a name/value table at the top of its body (empty ones left out; a relation to
-   a page that is not migrated is counted, not linked). Put it under a page of your choice
+   a page that is not in Confluence is counted, not linked). Put it under a page of your choice
    with a `spaces` rule's `parentId`.
 6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
    simply missing. `n2c sharing-report` shows who can open each object in Notion.

@@ -4,7 +4,11 @@ import { createContext } from "../src/convert/context.js";
 import type { AdfNode } from "../src/convert/adf.js";
 import { propertiesTable } from "../src/convert/properties.js";
 import { ExportStore } from "../src/export-store.js";
-import { Importer } from "../src/importer.js";
+import { Importer, bodyHash, linksKey } from "../src/importer.js";
+import { MigrationState } from "../src/state.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExportedPage } from "../src/notion/model.js";
 import { rt } from "./fixtures.js";
 
@@ -58,7 +62,7 @@ describe("properties of a row page whose database is not migrated", () => {
       ["Notes", "see this"],
       ["Assignee", "[@Alice], Bob"],
       ["Link", "https://example.com/x"],
-      ["Related", "<https://example.atlassian.net/wiki/x/1>, 1 related page(s) not migrated"],
+      ["Related", "<https://example.atlassian.net/wiki/x/1>, 1 related page(s) not in Confluence"],
     ]);
     expect(t.content![0]!.content![0]!.type).toBe("tableHeader");
   });
@@ -83,5 +87,29 @@ describe("properties of a row page whose database is not migrated", () => {
     } as never);
     store.addPage(inDb);
     expect(of(inDb)).toHaveLength(0);
+  });
+
+  it("writes once more a row page written before it had the table", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "n2c-rowprops-"));
+    try {
+      const page = { ...row({ type: "data_source_id", id: DS }), properties: { Status: { type: "status", status: { name: "Done" } } } } as unknown as ExportedPage;
+      const store = new ExportStore();
+      store.addPage(page);
+      const state = await MigrationState.load(join(dir, "state.json"));
+      const written = { bodyWritten: true, commentsWritten: [], notionLastEditedTime: page.lastEditedTime, notionTitle: page.title, bodyHash: bodyHash(page), linksResolved: linksKey(new Map()) };
+      state.set(ROW, { kind: "database-row", confluenceId: "10", ...written });
+      const logs: string[] = [];
+      const imp = new Importer({ config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }), store, state, spaces: { spaceIdFor: () => "1" }, users: { resolve: (_: string, n?: string) => ({ name: n ?? "?" }) }, log: (m: string) => logs.push(m) } as never);
+      const toWrite = async () => {
+        logs.length = 0;
+        await imp.pass2({ dryRun: true });
+        return Number(/(\d+) to write/.exec(logs.join("\n"))?.[1]);
+      };
+      expect(await toWrite()).toBe(1);
+      state.update(ROW, { rowProperties: true });
+      expect(await toWrite()).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

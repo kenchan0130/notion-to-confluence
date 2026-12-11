@@ -1,10 +1,25 @@
 import { propertyText } from "../db/values.js";
+import type { ExportStore } from "../export-store.js";
 import type { ExportedPage, RichText } from "../notion/model.js";
 import { link, paragraph, text, webUrl, type AdfNode } from "./adf.js";
 import type { ConvertContext } from "./context.js";
 import { convertRichText } from "./richtext.js";
 
 type Prop = { type: string; [k: string]: unknown };
+
+/**
+ * The table for a row page whose database is not migrated (only the page is, e.g. listed in
+ * rootIds): there is no database entry to hold its properties. Empty for any other page.
+ */
+export function rowPropertiesPrefix(page: ExportedPage, store: ExportStore, ctx: ConvertContext): AdfNode[] {
+  if (!isRowWithoutDatabase(page, store)) return [];
+  const table = propertiesTable(page, ctx);
+  return table ? [table] : [];
+}
+
+export function isRowWithoutDatabase(page: ExportedPage, store: ExportStore): boolean {
+  return page.parent.type === "data_source_id" && !store.parentOf(page);
+}
 
 /**
  * The properties of a database row as a two-column table (name, value), for a row page whose
@@ -51,7 +66,7 @@ function propertyValue(p: Prop, ctx: ConvertContext): AdfNode[] {
         if (hit) cards.push({ type: "inlineCard", attrs: { url: hit.url } });
       }
       const missing = ids.length - cards.length;
-      return joined(missing ? [...cards, text(`${missing} related page(s) not migrated`)] : cards);
+      return joined(missing ? [...cards, text(`${missing} related page(s) not in Confluence`)] : cards);
     }
     case "url": {
       const raw = String(p.url ?? "");
