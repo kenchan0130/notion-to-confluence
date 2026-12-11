@@ -313,8 +313,8 @@ export class DatabaseUi {
    * again would only reopen the editor. The click lands near the left edge: the title cell
    * shows an "expand entry" button on the right.
    */
-  async selectCell(cell: Locator) {
-    await cell.click({ position: { x: 8, y: 8 } });
+  async selectCell(cell: Locator, timeout?: number) {
+    await cell.click({ position: { x: 8, y: 8 }, ...(timeout ? { timeout } : {}) });
     if (!(await isEditing(cell))) return;
     await this.page.keyboard.press("Escape");
     if (await isEditing(cell)) throw new Error("could not leave the cell editor to select the cell");
@@ -332,8 +332,8 @@ export class DatabaseUi {
    * carrying the HTML is dispatched to the selected cell, which the grid handles like a real
    * paste (verified 2026-12-07). So it needs no window focus and databases can run in parallel.
    */
-  async pasteAt(cell: Locator, html: string) {
-    await this.selectCell(cell);
+  async pasteAt(cell: Locator, html: string, timeout?: number) {
+    await this.selectCell(cell, timeout);
     await cell.evaluate((td, h) => {
       const doc = td.ownerDocument;
       const win = doc.defaultView!;
@@ -345,26 +345,45 @@ export class DatabaseUi {
   }
 
   /**
-   * Scrolls the grid by `by` pixels, or by default by 80% of its visible height: the grid renders
-   * only the rows in view, so a longer step skips rows that never render (seen 2026-12-11 with a
-   * fixed 800 px step). Returns whether it moved (false at the end).
+   * Moves the grid on. The grid renders only the rows around the view, and it updates which ones
+   * after a delay: scrolling by a distance (even 80% of the view) outruns it, and rows are passed
+   * without ever being rendered (seen 2026-12-11: rendering stuck at rows 50-85 while scrollTop
+   * went to the end of a 205-row grid). So the last rendered row is scrolled to the top and the
+   * rows after it are awaited (up to 3 s): every row is rendered on the way, in turn (205 of 205
+   * in about 9 s). Returns whether new rows came (false at the end).
+   * With `by`, scrolls by that many pixels instead (e.g. -1e7 to go back to the top).
    */
   async scrollGrid(by?: number): Promise<boolean> {
-    // The table itself does not scroll; its nearest scrollable ancestor does.
-    const moved = await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
-      let p: HTMLElement | null = el as HTMLElement;
-      while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-      const box = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
-      const before = box.scrollTop;
-      // Instant, so scrollTop has moved when it is read (smooth scrolling would still be at the start).
-      box.scrollBy({ top: d ?? Math.max(100, Math.floor(box.clientHeight * 0.8)), behavior: "instant" });
-      return box.scrollTop !== before;
-    }, by);
-    await this.page.waitForTimeout(300);
-    // Rows render after the scroll; give a slow grid up to 2 s to show some.
-    await this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}]`).first().waitFor({ timeout: 2000 }).catch(() => undefined);
-    return moved;
+    const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}]`);
+    const lastIndex = () => rows.evaluateAll((els) => Math.max(-1, ...els.map((e) => Number(e.getAttribute("data-row-index")))));
+    if (by !== undefined) {
+      // The table itself does not scroll; its nearest scrollable ancestor does.
+      const moved = await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+        let p: HTMLElement | null = el as HTMLElement;
+        while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+        const box = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
+        const before = box.scrollTop;
+        box.scrollBy({ top: d, behavior: "instant" });
+        return box.scrollTop !== before;
+      }, by);
+      await this.page.waitForTimeout(300);
+      await rows.first().waitFor({ timeout: 2000 }).catch(() => undefined);
+      return moved;
+    }
+    const last = await lastIndex();
+    if (last < 0) return false;
+    await this.frame
+      .locator(`${GRID.row}[data-row-index="${last}"]`)
+      .first()
+      .evaluate((row) => row.scrollIntoView({ block: "start", behavior: "instant" }))
+      .catch(() => undefined);
+    for (let waited = 0; waited < 3000; waited += 100) {
+      await this.page.waitForTimeout(100);
+      if ((await lastIndex()) > last) return true;
+    }
+    return false;
   }
+
 }
 
 /** True when keyboard focus is in an editor (in the frame of `cell`). */
