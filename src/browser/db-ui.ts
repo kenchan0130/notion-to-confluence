@@ -296,7 +296,10 @@ export class DatabaseUi {
   async visibleEntries(): Promise<Array<{ entryId: string; index: number }>> {
     const rows = await this.frame
       .locator(GRID.row)
-      .evaluateAll((els, attr) => els.map((e) => ({ entryId: e.getAttribute(attr) ?? "", index: Number(e.getAttribute("data-row-index")) })), GRID.entryIdAttr);
+      .evaluateAll(
+        (els, [idAttr, indexAttr]) => els.map((e) => ({ entryId: e.getAttribute(idAttr!) ?? "", index: Number(e.getAttribute(indexAttr!) ?? NaN) })),
+        [GRID.entryIdAttr, GRID.rowIndexAttr],
+      );
     return rows.filter((r) => r.entryId && Number.isFinite(r.index)).sort((a, b) => a.index - b.index);
   }
 
@@ -314,7 +317,13 @@ export class DatabaseUi {
    * shows an "expand entry" button on the right.
    */
   async selectCell(cell: Locator, timeout?: number) {
-    await cell.click({ position: { x: 8, y: 8 }, ...(timeout ? { timeout } : {}) });
+    try {
+      await cell.click({ position: { x: 8, y: 8 }, ...(timeout ? { timeout } : {}) });
+    } catch (e) {
+      // Not there: the grid re-rendered and the row left the DOM (or never came back).
+      if (e instanceof Error && e.name === "TimeoutError" && !(await cell.count())) throw new CellGoneError();
+      throw e;
+    }
     if (!(await isEditing(cell))) return;
     await this.page.keyboard.press("Escape");
     if (await isEditing(cell)) throw new Error("could not leave the cell editor to select the cell");
@@ -354,18 +363,20 @@ export class DatabaseUi {
    * With `by`, scrolls by that many pixels instead (e.g. -1e7 to go back to the top).
    */
   async scrollGrid(by?: number): Promise<boolean> {
-    const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}]`);
-    const lastIndex = () => rows.evaluateAll((els) => Math.max(-1, ...els.map((e) => Number(e.getAttribute("data-row-index")))));
-    if (by !== undefined) {
-      // The table itself does not scroll; its nearest scrollable ancestor does.
-      const moved = await this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+    const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`);
+    const lastIndex = () => rows.evaluateAll((els, attr) => Math.max(-1, ...els.map((e) => Number(e.getAttribute(attr)))), GRID.rowIndexAttr);
+    const box = () =>
+      this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+        // The table itself does not scroll; its nearest scrollable ancestor does.
         let p: HTMLElement | null = el as HTMLElement;
         while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-        const box = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
-        const before = box.scrollTop;
-        box.scrollBy({ top: d, behavior: "instant" });
-        return box.scrollTop !== before;
-      }, by);
+        const b = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
+        const before = b.scrollTop;
+        if (d) b.scrollBy({ top: d, behavior: "instant" });
+        return { moved: b.scrollTop !== before, atEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 2, height: b.clientHeight };
+      }, by ?? 0);
+    if (by !== undefined) {
+      const { moved } = await box();
       await this.page.waitForTimeout(300);
       await rows.first().waitFor({ timeout: 2000 }).catch(() => undefined);
       return moved;
@@ -373,17 +384,20 @@ export class DatabaseUi {
     const last = await lastIndex();
     if (last < 0) return false;
     await this.frame
-      .locator(`${GRID.row}[data-row-index="${last}"]`)
+      .locator(`${GRID.row}[${GRID.rowIndexAttr}="${last}"]`)
       .first()
       .evaluate((row) => row.scrollIntoView({ block: "start", behavior: "instant" }))
       .catch(() => undefined);
-    for (let waited = 0; waited < 3000; waited += 100) {
-      await this.page.waitForTimeout(100);
-      if ((await lastIndex()) > last) return true;
+    // Only the real bottom ends the grid; a slow render gets more time.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      for (let waited = 0; waited < 3000; waited += 100) {
+        await this.page.waitForTimeout(100);
+        if ((await lastIndex()) > last) return true;
+      }
+      if ((await box()).atEnd) return false;
     }
     return false;
   }
-
 }
 
 /** True when keyboard focus is in an editor (in the frame of `cell`). */
@@ -496,3 +510,11 @@ export const AI_OVERLAY_SCRIPT = `(function (cfg) {
   else document.addEventListener("DOMContentLoaded", start, { once: true });
 })(${JSON.stringify(AI_OVERLAY)});
 `;
+
+/** The cell to click is not in the grid's DOM (its row was re-rendered away). */
+export class CellGoneError extends Error {
+  constructor() {
+    super("the cell is no longer in the grid");
+    this.name = "CellGoneError";
+  }
+}
