@@ -180,16 +180,16 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
     case "checkbox":
       return { kind: "checkbox", value: Boolean(p?.checkbox) };
     case "hyperlink": {
-      const url = ((p?.url as string | null) ?? "").trim();
-      if (!url) return { kind: "hyperlink", value: null };
-      // Notion keeps any text in a URL property; a Confluence link field takes only a link. With
-      // text in one link field of a row, the CSV import also drops that row's other links
-      // (seen 2026-12-11). So such text is left out, and reported.
-      if (!isLink(url)) {
-        note(`"${url}" is not a link and is not migrated (a Confluence link field holds only links)`);
+      const raw = ((p?.url as string | null) ?? "").trim();
+      const url = toLink(raw);
+      if (raw && url === "") note(`"${raw}" is taken as no link (left empty)`);
+      // planFields makes a URL property with text that is no link a text column; this is for a
+      // row outside the rows it saw. A link field takes only links.
+      if (url === undefined) {
+        note("the value is not a link and is not migrated (a Confluence link field holds only links)");
         return { kind: "hyperlink", value: null };
       }
-      return { kind: "hyperlink", value: url };
+      return { kind: "hyperlink", value: url || null };
     }
     case "select": {
       if (!p) return { kind: "select", value: [] };
@@ -233,10 +233,21 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
   }
 }
 
-/** Whether a URL property value is a link a Confluence link field accepts (http, https or mailto). */
-export function isLink(text: string): boolean {
-  if (/\s/.test(text) || !URL.canParse(text)) return false;
-  return ["http:", "https:", "mailto:"].includes(new URL(text).protocol);
+/**
+ * A URL property value as a link a Confluence link field takes (http, https or mailto): "" for
+ * an empty value or a placeholder ("-"), undefined for text that is no link. A host and path without a scheme
+ * ("example.com/a") gets https://. Spaces inside are encoded.
+ * TODO(verify): which other schemes Confluence link fields accept.
+ */
+export function toLink(text: string): string | undefined {
+  let t = text.trim();
+  // Only dashes and the like ("-", "—"): a placeholder for no link.
+  if (!/[\p{L}\p{N}]/u.test(t)) return "";
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#]\S*)?$/i.test(t)) t = `https://${t}`;
+  if (!URL.canParse(t)) return undefined;
+  const u = new URL(t);
+  if (!["http:", "https:", "mailto:"].includes(u.protocol) || (u.protocol !== "mailto:" && !u.hostname.includes("."))) return undefined;
+  return t.replace(/\s/g, (c) => encodeURIComponent(c));
 }
 
 /** Value as it appears in a CSV cell. */

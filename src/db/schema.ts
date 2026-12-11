@@ -1,4 +1,5 @@
-import type { ExportedDatabase } from "../notion/model.js";
+import type { ExportedDatabase, ExportedPage } from "../notion/model.js";
+import { toLink } from "./values.js";
 
 /**
  * Confluence database field kinds we create. Names follow the public v2 API
@@ -113,6 +114,8 @@ export function planFields(
   resolveDataSourceDb: (dataSourceId: string) => string | undefined = () => undefined,
   /** Relation targets outside the migration become text columns. */
   isMigrated: (notionDatabaseId: string) => boolean = () => true,
+  /** The database's rows: a URL property holding text that is no link becomes a text column. */
+  rows: ExportedPage[] = [],
 ): {
   fields: FieldPlan[];
   warnings: SchemaWarning[];
@@ -163,6 +166,19 @@ export function planFields(
       if (!plan.relationTargetDatabaseId) {
         plan.kind = "text";
         plan.via = "csv";
+      }
+    }
+    if (p.type === "url") {
+      // Notion keeps any text in a URL property; a Confluence link field takes only links, and
+      // text in one link field of a row made the CSV import drop the row's other links too
+      // (seen 2026-12-11). Such a column keeps all its values as text.
+      const notLinks = rows.filter((r) => {
+        const v = (r.properties[name] as { url?: string | null } | undefined)?.url;
+        return typeof v === "string" && toLink(v) === undefined;
+      }).length;
+      if (notLinks) {
+        plan.kind = "text";
+        warnings.push({ property: name, message: `${notLinks} value(s) are not links: migrated as a text column` });
       }
     }
     if (p.type === "formula" || p.type === "rollup") {

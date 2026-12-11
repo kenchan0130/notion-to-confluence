@@ -100,6 +100,7 @@ export function largeDatabases(store: ExportStore, skip: (notionDbId: string) =>
           const id = normalizeNotionId(dbId);
           return !store.splits.has(id) && !store.databases.get(id)?.splitOf && store.databases.has(id);
         },
+        rows,
       );
       const e = estimateDatabaseSize(db, rows, fields);
       if (e.bytes >= DATABASE_SIZE_WARNING) out.push(e);

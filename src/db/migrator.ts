@@ -76,7 +76,7 @@ export class DatabaseMigrator {
 
   constructor(private readonly d: MigratorDeps) {}
 
-  plan(db: ExportedDatabase) {
+  plan(db: ExportedDatabase, rows: ExportedPage[]) {
     return planFields(
       db,
       (dsId) => this.d.store.dataSourceToDb.get(normalizeNotionId(dsId)),
@@ -86,6 +86,7 @@ export class DatabaseMigrator {
         if (this.d.store.splits.has(id) || this.d.store.databases.get(id)?.splitOf) return false;
         return !!this.d.state.get(id);
       },
+      rows,
     );
   }
 
@@ -201,7 +202,7 @@ export class DatabaseMigrator {
 
   async phaseA(job: DbJob) {
     const { state, backend } = this.d;
-    const { fields, warnings } = this.plan(job.db);
+    const { fields, warnings } = this.plan(job.db, job.rows);
     this.report(job).schemaWarnings = warnings;
     const say = (m: string) => this.d.log(`  database "${job.db.title}": ${m}`);
     say(`opening (${job.rows.length} rows, ${fields.length} fields)`);
@@ -491,7 +492,7 @@ export class DatabaseMigrator {
 
   async phaseB(job: DbJob) {
     const { state, backend } = this.d;
-    const { fields } = this.plan(job.db);
+    const { fields } = this.plan(job.db, job.rows);
     const rel = relationFields(fields);
     if (rel.length) {
       // Relations need entries in the target databases; if one is not filled yet, retry next run
@@ -525,7 +526,7 @@ export class DatabaseMigrator {
   // ---------- phase C ----------
 
   async verify(job: DbJob) {
-    const { fields } = this.plan(job.db);
+    const { fields } = this.plan(job.db, job.rows);
     const rep = this.report(job);
     const expected = this.expected(job, fields, rep.valueNotes);
     let result!: ReturnType<typeof compareEntries>;

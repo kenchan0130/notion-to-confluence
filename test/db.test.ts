@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toCsv } from "../src/db/csv.js";
 import { pasteCell, pasteTable } from "../src/db/paste.js";
 import { planFields, csvFields, pasteFields, relationFields } from "../src/db/schema.js";
-import { cellValue, csvText, isLink, toDateOnly, type ValueResolvers } from "../src/db/values.js";
+import { cellValue, csvText, toDateOnly, toLink, type ValueResolvers } from "../src/db/values.js";
 import { actualKey, compareEntries, expectedKey, indexByNotionId } from "../src/db/compare.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
 import { convertPage } from "../src/convert/blocks.js";
@@ -126,18 +126,32 @@ describe("cell values", () => {
     expect(cellValue(row, by("Created"), resolvers)).toEqual({ kind: "date", value: "2026-03-04" });
   });
 
-  it("leaves text that is not a link out of link fields, with a note", () => {
-    const link = { ...by("Score"), name: "Link", kind: "hyperlink", source: { from: "property", property: "Link" } } as never;
-    const withUrl = (url: string | null) => ({ ...row, properties: { Link: { type: "url", url } } }) as never;
+  it("reads URL property values as links", () => {
+    expect(toLink("https://example.com/a")).toBe("https://example.com/a");
+    expect(toLink("  example.com/a/b ")).toBe("https://example.com/a/b");
+    expect(toLink("mailto:someone@example.com")).toBe("mailto:someone@example.com");
+    expect(toLink("https://example.com/a b")).toBe("https://example.com/a%20b");
+    for (const empty of ["", " ", "-", "—"]) expect(toLink(empty)).toBe("");
+    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a"]) expect(toLink(text)).toBeUndefined();
+  });
+
+  it("makes a URL property with text that is no link a text column, keeping the values", () => {
+    const linkDb = {
+      ...db,
+      dataSources: [{ ...db.dataSources[0]!, properties: { Name: { type: "title" }, Link: { type: "url" }, Doc: { type: "url" } } }],
+    } as never;
+    const rowWith = (link: string, doc: string) => ({ ...row, properties: { Link: { type: "url", url: link }, Doc: { type: "url", url: doc } } }) as never;
+    const rows = [rowWith("https://example.com/a", "example.com/d"), rowWith("not needed", "-")];
+    const { fields, warnings } = planFields(linkDb, undefined, () => true, rows);
+    const f = (n: string) => fields.find((x) => x.name === n)!;
+    expect(f("Link").kind).toBe("text");
+    expect(f("Doc").kind).toBe("hyperlink");
+    expect(warnings.map((w) => w.property)).toContain("Link");
+    expect(cellValue(rows[1]!, f("Link"), resolvers)).toEqual({ kind: "text", value: "not needed" });
+    expect(cellValue(rows[0]!, f("Doc"), resolvers)).toEqual({ kind: "hyperlink", value: "https://example.com/d" });
     const notes: { message: string }[] = [];
-    expect(cellValue(withUrl("https://example.com/a"), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: "https://example.com/a" });
-    expect(cellValue(withUrl(null), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
-    expect(notes).toEqual([]);
-    for (const text of ["-", "not needed", "example.com/a", "see https://example.com/a", "javascript:alert(1)"])
-      expect(cellValue(withUrl(text), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
-    expect(notes).toHaveLength(5);
-    expect(notes[0]!.message).toMatch(/is not a link/);
-    expect(isLink("mailto:someone@example.com")).toBe(true);
+    expect(cellValue(rows[1]!, f("Doc"), resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
+    expect(notes[0]!.message).toMatch(/no link/);
   });
 
   it("renders CSV text", () => {
