@@ -188,3 +188,52 @@ describe("databaseSplits", () => {
     expect(s.databases.has(hit!.at)).toBe(true);
   });
 });
+
+describe("the database made before a split", () => {
+  const setup = async (getDatabase: () => Promise<{ status?: string }>) => {
+    const { MigrationState } = await import("../src/state.js");
+    const { Importer } = await import("../src/importer.js");
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const state = await MigrationState.load(join(await mkdtemp(join(tmpdir(), "n2c-split-")), "state.json"));
+    state.set(D, { kind: "database", confluenceId: "100" });
+    const logs: string[] = [];
+    const s = store(rows);
+    const imp = new Importer({ config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }), store: s, state, client: { getDatabase }, spaces: { spaceIdFor: () => "1" }, log: (m: string) => logs.push(m) } as never);
+    return { imp, state, logs };
+  };
+  const notFound = async () => {
+    const { HTTPError } = await import("ky");
+    throw new HTTPError(new Response("", { status: 404 }), new Request("https://example.com/x"), {} as never);
+  };
+
+  it("is named while it exists", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "current" }));
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeDefined();
+    expect(logs.join("\n")).toMatch(/database 100 was made .* no longer uses it/);
+  });
+
+  it.each([
+    ["trashed", async () => ({ status: "trashed" })],
+    ["deleted", notFound],
+  ])("leaves the state file once %s, and is named no more", async (_, getDatabase) => {
+    const { imp, state, logs } = await setup(getDatabase);
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeUndefined();
+    expect(logs.join("\n")).toMatch(/database 100, made .* removed it from the state file/);
+    logs.length = 0;
+    await imp.noteSplitOrigins(false);
+    expect(logs).toEqual([]);
+  });
+
+  it("is only named in a dry run (no requests)", async () => {
+    const { imp, state, logs } = await setup(async () => {
+      throw new Error("no request in a dry run");
+    });
+    await imp.noteSplitOrigins(true);
+    expect(state.get(D)).toBeDefined();
+    expect(logs).toHaveLength(1);
+  });
+});

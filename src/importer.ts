@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Config } from "./config.js";
-import { errorBodyText, errorStatus, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
+import { errorBodyText, errorStatus, type ConfluenceClient, type RestrictionSet, isNotFound } from "./confluence/client.js";
 import { doc, paragraph, text } from "./convert/adf.js";
 import { convertPage } from "./convert/blocks.js";
 import type { ConvertContext, ConvertWarning } from "./convert/context.js";
@@ -201,18 +201,35 @@ export class Importer {
           ? `  [dry-run] up to ${this.splitMoves} row pages to move under their part of a split database (where each page is now is checked when importing)`
           : `  moved ${this.splitMoves} row pages under their part of a split database`,
       );
-    this.noteSplitOrigins();
+    await this.noteSplitOrigins(!!opts.dryRun);
   }
 
   /**
    * A database made before its Notion database was split is no longer used (nothing reads or
-   * writes it). Say so, so it can be deleted once its row pages have moved.
+   * writes it). While it exists, say so, so it can be deleted once its row pages have moved.
+   * Once it is deleted or in the trash, drop it from the state file, so this is said no more.
    */
-  private noteSplitOrigins() {
-    const { store, state, log } = this.d;
+  async noteSplitOrigins(dryRun: boolean) {
+    const { store, state, log, client } = this.d;
     for (const [notionId, parts] of store.splits) {
       const old = state.get(notionId);
       if (!old) continue;
+      if (!dryRun) {
+        let gone: string | undefined;
+        try {
+          const status = (await client.getDatabase(old.confluenceId)).status;
+          if (status && status !== "current") gone = `is ${status === "trashed" ? "in the trash" : status}`;
+        } catch (e) {
+          // Only a note: any other error leaves it as it is, and the note below is shown.
+          if (isNotFound(e)) gone = "no longer exists";
+        }
+        if (gone) {
+          state.delete(notionId);
+          await state.save();
+          log(`  database ${old.confluenceId}, made for Notion database ${notionId} before it was split, ${gone}: removed it from the state file`);
+          continue;
+        }
+      }
       const titles = parts.map((p) => `"${this.titleOf(store.databases.get(p)!)}"`).join(", ");
       log(
         `  database ${old.confluenceId} was made for Notion database ${notionId} before it was split into ${titles}; ` +
