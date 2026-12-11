@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ExportedBlock, ExportedDatabase, ExportedPage } from "./notion/model.js";
 import { exportPaths } from "./notion/exporter.js";
 import { normalizeNotionId } from "./notion/ids.js";
+import { type DatabaseSplit, splitDatabase } from "./split.js";
 
 /** Read-only view over a local Notion export, with parent resolution. */
 export class ExportStore {
@@ -24,8 +25,12 @@ export class ExportStore {
   readonly contested = new Map<string, Set<string>>();
   /** block id -> page id containing it (for pages whose parent is a block) */
   readonly blockToPage = new Map<string, string>();
+  /** Split databases (see `databaseSplits`): Notion database id -> its parts' ids, in config order. */
+  readonly splits = new Map<string, string[]>();
+  /** Row of a split database -> the part it belongs to. */
+  private readonly rowPart = new Map<string, string>();
 
-  static async load(outDir: string): Promise<ExportStore> {
+  static async load(outDir: string, opts: { splits?: readonly DatabaseSplit[] } = {}): Promise<ExportStore> {
     const p = exportPaths(outDir);
     const s = new ExportStore();
     for (const f of await safeReaddir(p.pages)) {
@@ -37,7 +42,33 @@ export class ExportStore {
       s.addDatabase(JSON.parse(await readFile(join(p.databases, f), "utf8")));
     }
     s.resolveLinkedViews();
+    for (const split of opts.splits ?? []) s.applySplit(split);
     return s;
+  }
+
+  /**
+   * Replaces a database by its parts (see `splitDatabase`). Its data sources stay mapped to the
+   * first part, so links and relations to the database land there; rows go to their own part.
+   */
+  applySplit(split: DatabaseSplit) {
+    const id = normalizeNotionId(split.notionId);
+    const db = this.databases.get(id);
+    if (!db) throw new Error(`databaseSplits: database ${split.notionId} is not in the export`);
+    const { parts, rowPart } = splitDatabase(db, split, (rowId) => this.pages.get(rowId));
+    this.databases.delete(id);
+    for (const p of parts) this.databases.set(p.id, p);
+    for (const ds of db.dataSources) this.dataSourceToDb.set(normalizeNotionId(ds.id), parts[0]!.id);
+    for (const [row, part] of rowPart) this.rowPart.set(row, part);
+    this.splits.set(id, parts.map((p) => p.id));
+  }
+
+  /**
+   * The id to use for a Notion id: for a split database its first part, else the id itself
+   * (normalized). Links and mentions of a split database go there.
+   */
+  canonicalId(id: string): string {
+    const nid = normalizeNotionId(id);
+    return this.splits.get(nid)?.[0] ?? nid;
   }
 
   addPage(page: ExportedPage) {
@@ -98,7 +129,7 @@ export class ExportStore {
     const v = this.linkedViews.get(normalizeNotionId(id));
     if (!v) return undefined;
     const source = v.view.linkedView?.sourceDatabaseId;
-    const exported = source ? this.databases.get(source) : undefined;
+    const exported = source ? this.databases.get(this.canonicalId(source)) : undefined;
     // Notion opens any object by its bare id; the exported database has its own URL.
     const sourceNotionUrl = exported?.url || (source ? `https://www.notion.so/${source.replace(/-/g, "")}` : undefined);
     return { notionUrl: v.view.url, ...(sourceNotionUrl ? { sourceNotionUrl } : {}), sourceExported: !!exported };
@@ -110,19 +141,21 @@ export class ExportStore {
    * in the export; `linkedView` then says whether it was a view.
    */
   databaseTarget(id: string): { id: string; isInline: boolean } | { id: undefined; linkedView: boolean } {
-    const nid = normalizeNotionId(id);
+    const nid = this.canonicalId(id);
     const db = this.databases.get(nid);
     if (db) return { id: nid, isInline: db.isInline };
     const v = this.linkedViews.get(nid);
-    if (v?.sourceId) return { id: v.sourceId, isInline: v.view.isInline };
+    if (v?.sourceId) return { id: this.canonicalId(v.sourceId), isInline: v.view.isInline };
     return { id: undefined, linkedView: !!v };
   }
 
   /** The Notion object (page or database) that should be the Confluence parent. */
   parentOf(obj: ExportedPage | ExportedDatabase): string | undefined {
+    const part = this.rowPart.get(obj.id);
+    if (part) return part;
     const { type, id } = obj.parent;
     if (!id) return undefined;
-    if (type === "page_id" || type === "database_id") return id;
+    if (type === "page_id" || type === "database_id") return this.canonicalId(id);
     if (type === "data_source_id") return this.dataSourceToDb.get(id);
     if (type === "block_id") return this.blockToPage.get(id);
     return undefined;

@@ -92,6 +92,40 @@ export const ConfigSchema = z.object({
         .refine((r) => !!r.spaceId !== !!r.spaceKey, { message: "give exactly one of spaceId or spaceKey" }),
     )
     .default([]),
+  /**
+   * Notion databases to migrate as several Confluence databases. A Confluence database holding
+   * more than about 1 MB can no longer be read through the API (413 DATABASE_TOO_LARGE), which
+   * n2c needs. Each part gets the same fields and the rows that match its `where`; every row
+   * must match exactly one part. Links to the Notion database go to the first part.
+   */
+  databaseSplits: z
+    .array(
+      z.object({
+        notionId: z.string(),
+        /** Status property that `statusGroups` refers to; may be left out when there is only one. */
+        statusProperty: z.string().optional(),
+        parts: z
+          .array(
+            z.object({
+              /** Stable key of the part (its identity across runs); keep it when changing the suffix. */
+              key: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase letters, digits and hyphens"),
+              /** Appended to the database title, e.g. " (2025 H1)". */
+              titleSuffix: z.string().min(1),
+              where: z
+                .object({
+                  /** Status groups as Notion names them (e.g. "To-do", "In progress", "Complete"). */
+                  statusGroups: z.array(z.string()).min(1).optional(),
+                  /** Row creation time, ISO date (UTC) or date-time with offset: from (inclusive) and before (exclusive). */
+                  createdFrom: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "not a date").optional(),
+                  createdBefore: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "not a date").optional(),
+                })
+                .default({}),
+            }),
+          )
+          .min(2),
+      }),
+    )
+    .default([]),
   browser: z
     .object({
       /** auto: try Lightpanda when configured, fall back to Chromium. */

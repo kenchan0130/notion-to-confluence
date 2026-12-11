@@ -26,7 +26,8 @@ export class PublicApiDatabaseWriter implements DatabaseWriter {
 
   async tagSource(confluenceDbId: string, db: ExportedDatabase) {
     await this.client.setDatabaseProperty(confluenceDbId, DATABASE_PROPERTY_KEY, {
-      notionId: db.id,
+      notionId: db.splitOf ?? db.id,
+      ...(db.splitOf ? { splitPart: db.id } : {}),
       url: db.url,
       isInline: db.isInline,
       dataSources: db.dataSources.map((d) => ({ id: d.id, name: d.name })),

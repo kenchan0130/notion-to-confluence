@@ -314,6 +314,15 @@ export class ConfluenceClient {
     return r.results?.find((x) => x.content?.title === title)?.content?.id;
   }
 
+  /**
+   * Moves a page (with its children) under `parentId`, as the last child. v1 API: v2 has no
+   * move. The target may be a database: the UI allows pages under one (seen 2026-12-11).
+   * TODO(verify): the API accepting a database as the target.
+   */
+  async movePage(pageId: string, parentId: string): Promise<void> {
+    await this.call("move page", () => this.http.put(`wiki/rest/api/content/${asNumber(pageId)}/move/append/${asNumber(parentId)}`).json());
+  }
+
   /** Storage-format body of a page (used to recognise our own stubs). */
   async getPageStorage(pageId: string): Promise<string> {
     const r = await this.http.get(`wiki/api/v2/pages/${asNumber(pageId)}`, { searchParams: { "body-format": "storage" } }).json<{ body?: { storage?: { value?: string } } }>();

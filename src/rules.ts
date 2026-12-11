@@ -12,8 +12,12 @@ export function nearestRule<T extends { notionIds: string[] }>(
 ): { rule: T; at: string } | undefined {
   const id = normalizeNotionId(notionId);
   for (const at of [id, ...store.ancestors(id)]) {
-    const rule = rules.find((r) => r.notionIds.map(normalizeNotionId).includes(at));
-    if (rule) return { rule, at };
+    // A part of a split database follows the rules of the Notion database it comes from.
+    const ids = [at, store.databases.get(at)?.splitOf].filter((x): x is string => !!x);
+    for (const one of ids) {
+      const rule = rules.find((r) => r.notionIds.map(normalizeNotionId).includes(one));
+      if (rule) return { rule, at }; // `at` stays the part, which is in the store
+    }
   }
   return undefined;
 }
