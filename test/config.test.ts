@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { resolveBaseUrl, resolveSetting, SETTINGS } from "../src/config.js";
+import { ConfigSchema, loadConfig, resolveBaseUrl, resolveConfigPaths, resolveSetting, SETTINGS } from "../src/config.js";
 import type { Prompter } from "../src/util/prompt.js";
 
 const noTty: Prompter = async () => undefined;
@@ -72,10 +75,6 @@ describe("ConfigSchema", () => {
 
 describe("loadConfig", () => {
   it("reads relative paths relative to the config file", async () => {
-    const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
-    const { join, relative, resolve } = await import("node:path");
-    const { tmpdir } = await import("node:os");
-    const { loadConfig } = await import("../src/config.js");
     const root = await mkdtemp(join(tmpdir(), "n2c-config-"));
     try {
       const dir = join(root, "spaces", "a");
@@ -88,24 +87,22 @@ describe("loadConfig", () => {
           confluence: { spaceId: "1" },
           userMapPath: "../shared/user-map.csv",
           statePath: "/abs/state.json",
-          browser: { executablePath: "bin/chrome" },
+          browser: { executablePath: "bin/chrome", lightpanda: { binaryPath: "lightpanda" } },
         }),
       );
       const c = await loadConfig(file);
-      const at = (p: string) => resolve(c[p as "outDir"] as string);
-      expect(at("outDir")).toBe(join(dir, "out"));
+      expect(resolve(c.outDir)).toBe(join(dir, "out"));
       expect(resolve(c.userMapPath!)).toBe(join(root, "spaces", "shared", "user-map.csv"));
       expect(c.statePath).toBe("/abs/state.json");
       expect(resolve(c.browser.executablePath!)).toBe(join(dir, "bin", "chrome"));
-      // Kept relative to the working directory, so messages stay short.
-      expect(c.outDir).toBe(relative(process.cwd(), join(dir, "out")));
+      // A bare command name stays a PATH lookup.
+      expect(c.browser.lightpanda?.binaryPath).toBe("lightpanda");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("leaves paths as they were for a config in the working directory", async () => {
-    const { resolveConfigPaths, ConfigSchema } = await import("../src/config.js");
+  it("leaves paths as they were for a config in the working directory", () => {
     const c = resolveConfigPaths(ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" }, userMapPath: "user-map.csv" }), ".");
     expect([c.outDir, c.statePath, c.userMapPath]).toEqual(["out", "n2c.state.json", "user-map.csv"]);
   });

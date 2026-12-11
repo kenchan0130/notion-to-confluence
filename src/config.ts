@@ -174,7 +174,7 @@ export type Config = z.infer<typeof ConfigSchema>;
 
 /**
  * Reads and checks a config file. Relative paths in it (outDir, statePath, userMapPath and the
- * browser executables) are relative to the file, so a directory per space can hold its config,
+ * browser executables, unless a bare command name) are relative to the file, so a directory per space can hold its config,
  * export, state and user map side by side and be run from anywhere with `-c`.
  */
 export async function loadConfig(path: string): Promise<Config> {
@@ -185,6 +185,8 @@ export async function loadConfig(path: string): Promise<Config> {
 /** Makes the paths of a parsed config relative to `baseDir` (kept short: relative to the working directory). */
 export function resolveConfigPaths(config: Config, baseDir: string): Config {
   const at = (p: string) => (isAbsolute(p) ? p : relative(process.cwd(), resolve(baseDir, p)) || ".");
+  // A bare command name ("lightpanda") is looked up on PATH, not a file next to the config.
+  const program = (p: string) => (/[\\/]/.test(p) ? at(p) : p);
   const lightpanda = config.browser.lightpanda;
   return {
     ...config,
@@ -193,8 +195,8 @@ export function resolveConfigPaths(config: Config, baseDir: string): Config {
     ...(config.userMapPath !== undefined ? { userMapPath: at(config.userMapPath) } : {}),
     browser: {
       ...config.browser,
-      ...(config.browser.executablePath !== undefined ? { executablePath: at(config.browser.executablePath) } : {}),
-      ...(lightpanda ? { lightpanda: { ...lightpanda, ...(lightpanda.binaryPath !== undefined ? { binaryPath: at(lightpanda.binaryPath) } : {}) } } : {}),
+      ...(config.browser.executablePath !== undefined ? { executablePath: program(config.browser.executablePath) } : {}),
+      ...(lightpanda ? { lightpanda: { ...lightpanda, ...(lightpanda.binaryPath !== undefined ? { binaryPath: program(lightpanda.binaryPath) } : {}) } } : {}),
     },
   };
 }

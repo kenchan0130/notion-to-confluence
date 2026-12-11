@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import pLimit from "p-limit";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
 import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
 import { ttyPrompter } from "./util/prompt.js";
@@ -75,7 +75,10 @@ function browserOptions(config: Config, o: { browser?: string; headed?: boolean 
 }
 
 async function cfg(): Promise<Config> {
-  const config = await loadConfig(program.opts<{ config: string }>().config);
+  const path = program.opts<{ config: string }>().config;
+  const config = await loadConfig(path);
+  // Paths are relative to the config file: say where they lead when that is not here.
+  if (resolve(dirname(path)) !== process.cwd()) log(`config ${path}: export in ${config.outDir}, state in ${config.statePath}`);
   // Tighten what earlier versions created with default permissions.
   await chmod(config.outDir, 0o700).catch(() => undefined);
   await chmod(config.statePath, 0o600).catch(() => undefined);
