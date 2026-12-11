@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Config } from "./config.js";
-import { errorBodyText, errorStatus, type ConfluenceClient, type RestrictionSet, isNotFound } from "./confluence/client.js";
+import { errorBodyText, errorStatus, isNotFound, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
 import { doc, paragraph, text } from "./convert/adf.js";
 import { convertPage } from "./convert/blocks.js";
 import type { ConvertContext, ConvertWarning } from "./convert/context.js";
@@ -215,13 +215,20 @@ export class Importer {
       const old = state.get(notionId);
       if (!old) continue;
       if (!dryRun) {
-        let gone: string | undefined;
-        try {
-          const status = (await client.getDatabase(old.confluenceId)).status;
-          if (status && status !== "current") gone = `is ${status === "trashed" ? "in the trash" : status}`;
-        } catch (e) {
-          // Only a note: any other error leaves it as it is, and the note below is shown.
-          if (isNotFound(e)) gone = "no longer exists";
+        const gone = await this.whyGone(old.confluenceId);
+        // Row pages not yet placed under their part may still sit under the old database.
+        const partIds = new Set(parts.map((p) => state.get(p)?.confluenceId).filter(Boolean));
+        const unmoved = [...store.pages.values()].filter((p) => {
+          const part = this.splitPartOf(p);
+          const m = state.get(p.id);
+          return part && parts.includes(part) && m && !(m.parentId && partIds.has(m.parentId));
+        }).length;
+        if (gone && unmoved) {
+          log(
+            `  warning: database ${old.confluenceId}, made for Notion database ${notionId} before it was split, ${gone}, ` +
+              `but ${unmoved} row pages have not moved under their part yet and may have gone with it: restore it from the trash, then run import again`,
+          );
+          continue;
         }
         if (gone) {
           state.delete(notionId);
@@ -237,6 +244,29 @@ export class Importer {
       );
     }
   }
+
+  /**
+   * Why a database counts as deleted ("is in the trash", "no longer exists"), or undefined when
+   * it exists or that is not certain. A 404 can also come from a read that lags or a lost
+   * permission, so it counts only when a second read a few seconds later says the same.
+   */
+  private async whyGone(confluenceDbId: string): Promise<string | undefined> {
+    const status = async () => {
+      try {
+        return (await this.d.client.getDatabase(confluenceDbId)).status ?? "current";
+      } catch (e) {
+        return isNotFound(e) ? "not found" : "unknown"; // any other error: only a note, leave it
+      }
+    };
+    const first = await status();
+    if (first === "trashed") return "is in the trash";
+    if (first !== "not found") return undefined;
+    await new Promise((r) => setTimeout(r, this.goneRecheckMs));
+    return (await status()) === "not found" ? "no longer exists" : undefined;
+  }
+
+  /** Pause before a database that answered 404 is read again (see whyGone). */
+  goneRecheckMs = 5000;
 
   /** The part (of a split database) a row belongs to, or undefined. */
   private splitPartOf(obj: ExportedPage | ExportedDatabase): string | undefined {

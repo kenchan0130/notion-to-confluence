@@ -201,7 +201,8 @@ describe("the database made before a split", () => {
     const logs: string[] = [];
     const s = store(rows);
     const imp = new Importer({ config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }), store: s, state, client: { getDatabase }, spaces: { spaceIdFor: () => "1" }, log: (m: string) => logs.push(m) } as never);
-    return { imp, state, logs };
+    imp.goneRecheckMs = 0;
+    return { imp, state, logs, s };
   };
   const notFound = async () => {
     const { HTTPError } = await import("ky");
@@ -226,6 +227,28 @@ describe("the database made before a split", () => {
     logs.length = 0;
     await imp.noteSplitOrigins(false);
     expect(logs).toEqual([]);
+  });
+
+  it("stays while it is only a draft, or a 404 does not repeat", async () => {
+    for (const getDatabase of [
+      async () => ({ status: "draft" }),
+      (() => {
+        let n = 0;
+        return async () => (n++ === 0 ? notFound() : { status: "current" });
+      })(),
+    ]) {
+      const { imp, state } = await setup(getDatabase as never);
+      await imp.noteSplitOrigins(false);
+      expect(state.get(D)).toBeDefined();
+    }
+  });
+
+  it("warns, and stays, when row pages may have gone with it", async () => {
+    const { imp, state, logs } = await setup(async () => ({ status: "trashed" }));
+    state.set(id(12), { kind: "database-row", confluenceId: "200" }); // a row not moved yet
+    await imp.noteSplitOrigins(false);
+    expect(state.get(D)).toBeDefined();
+    expect(logs.join("\n")).toMatch(/warning: .* 1 row pages have not moved .* restore it from the trash/);
   });
 
   it("is only named in a dry run (no requests)", async () => {
