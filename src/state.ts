@@ -27,6 +27,8 @@ export interface MappedObject {
   bodyHash?: string;
   /** page: linksKey() of where its links went at the last body write (absent: none, or an older version). */
   linksResolved?: string;
+  /** page: a row page whose database is not migrated, written with its properties table. */
+  rowProperties?: boolean;
   /** database: true once the n2c.source content property is set. */
   sourceTagged?: boolean;
   /** true once the from-notion / notion-<id> labels have been added. */

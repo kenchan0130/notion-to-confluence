@@ -3,10 +3,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Config } from "./config.js";
 import { errorBodyText, errorStatus, isNotFound, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
-import { doc, paragraph, text } from "./convert/adf.js";
+import { doc, paragraph, text, type AdfNode } from "./convert/adf.js";
 import { convertPage } from "./convert/blocks.js";
 import type { ConvertContext, ConvertWarning } from "./convert/context.js";
 import { convertRichText } from "./convert/richtext.js";
+import { isRowWithoutDatabase, rowPropertiesPrefix } from "./convert/properties.js";
 import type { AuthorStrategy } from "./authors.js";
 import type { DatabaseWriter } from "./databases.js";
 import { baseTitle, fitTitle, planTitles } from "./titles.js";
@@ -442,6 +443,8 @@ export class Importer {
       // database made before the split.
       if (!m.splitLinked && this.d.store.referencesSplit(o)) return true;
       if (m.bodyHash !== undefined && m.bodyHash !== bodyHash(o)) return true;
+      // Written before row pages without their database got the properties table.
+      if (!m.rowProperties && isRowWithoutDatabase(o, this.d.store)) return true;
       // A link target migrated since the body was written, or a link not recognized before.
       return (m.linksResolved ?? NO_LINKS) !== this.linksResolved(o);
     });
@@ -490,7 +493,7 @@ export class Importer {
     const client = await this.d.authors.clientFor(obj);
     const links = new Map<string, string>();
     const ctx = this.context(obj, links);
-    const adf = convertPage(obj.blocks, ctx, this.d.authors.prefixNodes(obj));
+    const adf = convertPage(obj.blocks, ctx, [...this.d.authors.prefixNodes(obj), ...this.rowProperties(obj, ctx)]);
     const current = await client.getPage(mapped.confluenceId);
     const write = (title: string) =>
       client.updatePage({
@@ -518,6 +521,7 @@ export class Importer {
       notionTitle: obj.title,
       bodyHash: bodyHash(obj),
       linksResolved: linksKey(links),
+      ...(isRowWithoutDatabase(obj, this.d.store) ? { rowProperties: true } : {}),
     });
     await state.save();
   }
@@ -529,12 +533,21 @@ export class Importer {
   private linksResolved(page: ExportedPage): string | undefined {
     const links = new Map<string, string>();
     try {
-      convertPage(page.blocks, { ...this.context(page, links), warn: () => {} });
+      const ctx = { ...this.context(page, links), warn: () => {} };
+      convertPage(page.blocks, ctx, this.rowProperties(page, ctx));
     } catch {
       // Undefined: written again, so that the write reports the problem for this page alone.
       return undefined;
     }
     return linksKey(links);
+  }
+
+  /**
+   * A row page whose database is not migrated (only the page is, e.g. listed in rootIds) keeps
+   * its properties as a table at the top: there is no database entry to hold them.
+   */
+  private rowProperties(page: ExportedPage, ctx: ConvertContext): AdfNode[] {
+    return rowPropertiesPrefix(page, this.d.store, ctx);
   }
 
   /** `links`: filled with each Notion id that resolves and where it goes. */
