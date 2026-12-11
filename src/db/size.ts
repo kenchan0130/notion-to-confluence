@@ -11,8 +11,11 @@ import { type CellValue, cellValue, type ValueResolvers } from "./values.js";
  */
 export const DATABASE_SIZE_LIMIT = 1_000_000;
 
-/** Estimates from this size on are reported: the estimate is rough, so keep a margin. */
-export const DATABASE_SIZE_WARNING = 800_000;
+/**
+ * Estimates from this size on are reported. The estimate is rough (one calibration, paste-written
+ * cells and per-row overhead not measured), so the margin is wide.
+ */
+export const DATABASE_SIZE_WARNING = 700_000;
 
 /**
  * Stored bytes of a cell that holds a value, besides the value's own UTF-8 bytes. Calibrated on

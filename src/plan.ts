@@ -6,7 +6,7 @@ import type { UserDirectory } from "./users.js";
 import type { Config } from "./config.js";
 import { baseTitle, planTitles } from "./titles.js";
 import { SpaceRouter } from "./spaces.js";
-import { type DatabaseSizeEstimate, describeLargeDatabase, largeDatabases } from "./db/size.js";
+import { type DatabaseSizeEstimate, largeDatabases } from "./db/size.js";
 
 export interface PlanReport {
   counts: {
@@ -66,8 +66,8 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
   for (const [dsId, dbs] of store.contested)
     warnings.push({ pageId: [...dbs][0]!, kind: "other", message: `data source ${dsId} is listed by ${dbs.size} databases: ${[...dbs].join(", ")}` });
 
-  const large = largeDatabases(store);
-  for (const e of large) warnings.push({ pageId: e.notionId, kind: "other", message: describeLargeDatabase(e) });
+  // Like `import`: only databases still to be created; a created one that grew too large fails with a 413 that says so.
+  const large = largeDatabases(store, (id) => !!state.get(id));
 
   const warningsByKind: Record<string, number> = {};
   for (const w of warnings) warningsByKind[w.kind] = (warningsByKind[w.kind] ?? 0) + 1;
