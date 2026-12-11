@@ -155,6 +155,18 @@ describe("databaseSplits", () => {
     expect(() => s.applySplit(overlapping)).toThrow(/1 rows match several/);
   });
 
+  it("finds pages that link to or embed the split database or a view of it", () => {
+    const s = store(rows);
+    const VIEW = id(30);
+    s.addDatabase({ ...db, id: VIEW, title: "", dataSources: [], linkedView: { sourceDatabaseId: D } });
+    s.resolveLinkedViews();
+    const withBlocks = (blocks: unknown[]) => ({ ...page, id: id(40), blocks }) as unknown as ExportedPage;
+    expect(s.referencesSplit(withBlocks([{ type: "child_database", id: D }]))).toBe(true);
+    expect(s.referencesSplit(withBlocks([{ type: "link_to_page", link_to_page: { database_id: VIEW.replace(/-/g, "") } }]))).toBe(true);
+    expect(s.referencesSplit(withBlocks([{ type: "paragraph", text: `https://www.example.com/${D.replace(/-/g, "").toUpperCase()}` }]))).toBe(true);
+    expect(s.referencesSplit(withBlocks([{ type: "paragraph", id: id(41) }]))).toBe(false);
+  });
+
   it("applies rules that name the Notion database to its parts and rows", () => {
     const s = store(rows);
     const rule = { notionIds: [D], label: "x" };

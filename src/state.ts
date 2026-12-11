@@ -31,6 +31,8 @@ export interface MappedObject {
   labeled?: boolean;
   /** database-row of a split database: the Confluence parent it was placed under (see `databaseSplits`). */
   parentId?: string;
+  /** page: the body was written with links resolved for split databases (see `databaseSplits`). */
+  splitLinked?: boolean;
   /** database-row: id of the Confluence database entry for this row. */
   entryId?: string;
   /** database: progress flags of the UI-driven steps (so re-runs resume). */

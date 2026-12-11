@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExportedBlock, ExportedDatabase, ExportedPage } from "./notion/model.js";
 import { exportPaths } from "./notion/exporter.js";
-import { normalizeNotionId } from "./notion/ids.js";
+import { compactNotionId, normalizeNotionId } from "./notion/ids.js";
 import { type DatabaseSplit, splitDatabase } from "./split.js";
 
 /** Read-only view over a local Notion export, with parent resolution. */
@@ -62,6 +62,21 @@ export class ExportStore {
     this.splits.set(id, parts.map((p) => p.id));
   }
 
+  private splitRefs?: string[];
+
+  /**
+   * Whether a page's content names a split database or a linked view of one (as a link,
+   * mention or embed), by id in dashed or compact form.
+   */
+  referencesSplit(page: ExportedPage): boolean {
+    if (!this.splits.size) return false;
+    this.splitRefs ??= [...this.splits.keys()]
+      .flatMap((db) => [db, ...[...this.linkedViews].filter(([, v]) => v.sourceId === db).map(([viewId]) => viewId)])
+      .flatMap((id) => [id, compactNotionId(id)]);
+    const text = JSON.stringify([page.blocks, page.properties]).toLowerCase();
+    return this.splitRefs.some((id) => text.includes(id));
+  }
+
   /**
    * The id to use for a Notion id: for a split database its first part, else the id itself
    * (normalized). Links and mentions of a split database go there.
@@ -118,7 +133,7 @@ export class ExportStore {
 
   /** Drops views whose source database is not in the export to "source not migrated"; call after adding everything. */
   resolveLinkedViews() {
-    for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId)) v.sourceId = undefined;
+    for (const v of this.linkedViews.values()) if (v.sourceId && !this.databases.has(v.sourceId) && !this.splits.has(v.sourceId)) v.sourceId = undefined;
   }
 
   /**

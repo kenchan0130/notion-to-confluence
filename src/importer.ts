@@ -239,7 +239,22 @@ export class Importer {
     try {
       const current = (await this.d.client.getPage(m.confluenceId)).parentId;
       if (current !== target) {
-        await this.d.client.movePage(m.confluenceId, target);
+        // Moving under a database through the API is not verified yet: the first move runs
+        // alone and is checked; if it fails, no other row is moved.
+        const move = async () => {
+          await this.d.client.movePage(m.confluenceId, target);
+          const after = (await this.d.client.getPage(m.confluenceId)).parentId;
+          if (after !== target) throw new Error(`moved, but its parent is ${after ?? "none"} instead of database ${target}`);
+        };
+        if (!this.firstMove) {
+          this.firstMove = move();
+          await this.firstMove;
+        } else {
+          await this.firstMove.catch(() => {
+            throw new Error("not moved: the first move under a split database failed (see above)");
+          });
+          await move();
+        }
         this.splitMoves++;
       }
       // A recorded entry is one of the database made before the split; the part gets new entries.
@@ -249,6 +264,8 @@ export class Importer {
       this.fail(obj, "move", e);
     }
   }
+
+  private firstMove?: Promise<void>;
 
   /** Row pages moved (dry run: to move) under their part of a split database in this run. */
   private splitMoves = 0;
@@ -351,6 +368,9 @@ export class Importer {
     const toWrite = pages.filter((o) => {
       const m = state.get(o.id)!;
       if (opts.force || !m.bodyWritten || m.notionLastEditedTime !== o.lastEditedTime) return true;
+      // Links and embeds of a database split after the page was written still point at the
+      // database made before the split.
+      if (!m.splitLinked && this.d.store.referencesSplit(o)) return true;
       return m.bodyHash !== undefined && m.bodyHash !== bodyHash(o);
     });
     log(`[2/3] page bodies: ${toWrite.length} to write, ${pages.length - toWrite.length} up to date`);
@@ -359,7 +379,13 @@ export class Importer {
     // Pages are independent once they all exist (pass 1); write several at a time.
     await runPool(toWrite, this.d.config.confluence.concurrency, (obj) =>
       this.writeBody(obj).then(
-        () => log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`),
+        async () => {
+          if (this.d.store.referencesSplit(obj)) {
+            state.update(obj.id, { splitLinked: true });
+            await state.save();
+          }
+          log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
+        },
         (e) => this.fail(obj, "body", e),
       ),
     );
