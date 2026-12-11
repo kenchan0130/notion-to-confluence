@@ -15,6 +15,7 @@ import { MigrationState } from "./state.js";
 import { normalizeNotionId, notionIdLabel } from "./notion/ids.js";
 import { UserDirectory, emailCandidates, findAccountIdByEmails } from "./users.js";
 import { buildPlan } from "./plan.js";
+import { describeLargeDatabase } from "./db/size.js";
 import { ConfluenceClient, UserSearchUnavailable } from "./confluence/client.js";
 import { ImpersonateStrategy, ServiceAccountStrategy, type AuthorStrategy } from "./authors.js";
 import { PublicApiDatabaseWriter } from "./databases.js";
@@ -201,6 +202,7 @@ program
     await writeFile(join(config.outDir, "plan-report.json"), JSON.stringify(report, null, 2));
     console.log(report.tree.join("\n"));
     console.log(JSON.stringify({ counts: report.counts, warningsByKind: report.warningsByKind, unmappedUsers: report.unmappedUsers.length, renamedTitles: report.renamedTitles.length }, null, 2));
+    for (const e of report.largeDatabases) log(`warning: ${describeLargeDatabase(e)}`);
     log(`details: ${join(config.outDir, "plan-report.json")}`);
   });
 
