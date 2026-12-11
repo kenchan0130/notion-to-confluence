@@ -350,7 +350,22 @@ That is why `auto` runs a self-check first (iframe, grid, paste events) and fall
 
 ## Configuration
 
-See `n2c.config.example.json`. Main keys:
+See `n2c.config.example.json`. Relative paths in the config file (`outDir`, `statePath`, `userMapPath`, `browser.executablePath`, `browser.lightpanda.binaryPath`) are relative to the file itself. So each space can have a directory of its own, holding its config, export, state and user map, and be run with `-c` (`spaces/` is git-ignored):
+
+```
+spaces/
+  sales/
+    n2c.config.json      # "outDir": "out", "statePath": "n2c.state.json", "userMapPath": "../user-map.csv"
+    n2c.state.json
+    out/
+  user-map.csv           # shared by every space
+```
+
+```sh
+npm run n2c -- -c spaces/sales/n2c.config.json export
+```
+
+Main keys:
 
 | Key | Meaning |
 |---|---|

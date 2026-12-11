@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { Prompter } from "./util/prompt.js";
 
@@ -171,9 +172,31 @@ export const ConfigSchema = z.object({
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
+/**
+ * Reads and checks a config file. Relative paths in it (outDir, statePath, userMapPath and the
+ * browser executables) are relative to the file, so a directory per space can hold its config,
+ * export, state and user map side by side and be run from anywhere with `-c`.
+ */
 export async function loadConfig(path: string): Promise<Config> {
   const raw = JSON.parse(await readFile(path, "utf8"));
-  return ConfigSchema.parse(raw);
+  return resolveConfigPaths(ConfigSchema.parse(raw), dirname(path));
+}
+
+/** Makes the paths of a parsed config relative to `baseDir` (kept short: relative to the working directory). */
+export function resolveConfigPaths(config: Config, baseDir: string): Config {
+  const at = (p: string) => (isAbsolute(p) ? p : relative(process.cwd(), resolve(baseDir, p)) || ".");
+  const lightpanda = config.browser.lightpanda;
+  return {
+    ...config,
+    outDir: at(config.outDir),
+    statePath: at(config.statePath),
+    ...(config.userMapPath !== undefined ? { userMapPath: at(config.userMapPath) } : {}),
+    browser: {
+      ...config.browser,
+      ...(config.browser.executablePath !== undefined ? { executablePath: at(config.browser.executablePath) } : {}),
+      ...(lightpanda ? { lightpanda: { ...lightpanda, ...(lightpanda.binaryPath !== undefined ? { binaryPath: at(lightpanda.binaryPath) } : {}) } } : {}),
+    },
+  };
 }
 
 /** A value the CLI needs: read from an environment variable, otherwise asked on the terminal. */
