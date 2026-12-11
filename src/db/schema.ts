@@ -111,11 +111,11 @@ const FILL_ORDER: Record<FillVia, number> = { csv: 0, paste: 1, relation: 2 };
  */
 export function planFields(
   db: ExportedDatabase,
+  /** All rows of the database (all parts, if split): a URL property holding text that is no link becomes a text column. */
+  rows: ExportedPage[],
   resolveDataSourceDb: (dataSourceId: string) => string | undefined = () => undefined,
   /** Relation targets outside the migration become text columns. */
   isMigrated: (notionDatabaseId: string) => boolean = () => true,
-  /** The database's rows: a URL property holding text that is no link becomes a text column. */
-  rows: ExportedPage[] = [],
 ): {
   fields: FieldPlan[];
   warnings: SchemaWarning[];

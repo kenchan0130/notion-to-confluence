@@ -236,7 +236,7 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
 /**
  * A URL property value as a link a Confluence link field takes (http, https or mailto): "" for
  * an empty value or a placeholder ("-"), undefined for text that is no link. A host and path
- * without a scheme ("example.com/a") gets https://. Spaces inside are encoded.
+ * without a scheme ("example.com/a") gets https://. A value with spaces is text.
  * TODO(verify): which other schemes Confluence link fields accept.
  */
 export function toLink(text: string): string | undefined {
@@ -247,11 +247,12 @@ export function toLink(text: string): string | undefined {
   // Not "notes.txt" or "v1.2", which are text. "example.com:8080/a" has no scheme either.
   const hasScheme = /^[a-z][a-z0-9+.-]*:(?!\d+(\/|$))/i.test(t);
   if (!hasScheme && /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?\/\S*$/i.test(t)) t = `https://${t}`;
-  if (!URL.canParse(t)) return undefined;
+  // Words around or inside ("https://example.com see notes", "mailto:ask the team"): text.
+  if (/\s/.test(t) || !URL.canParse(t)) return undefined;
   const u = new URL(t);
   if (!["http:", "https:", "mailto:"].includes(u.protocol)) return undefined;
   if (u.protocol !== "mailto:" && !u.hostname) return undefined;
-  return t.replace(/\s/g, (c) => encodeURIComponent(c));
+  return t;
 }
 
 /** Value as it appears in a CSV cell. */

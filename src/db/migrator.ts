@@ -79,6 +79,7 @@ export class DatabaseMigrator {
   plan(db: ExportedDatabase) {
     return planFields(
       db,
+      this.d.store.allRowsOf(db),
       (dsId) => this.d.store.dataSourceToDb.get(normalizeNotionId(dsId)),
       // A relation to a split database cannot point at one Confluence database: it stays text.
       (dbId) => {
@@ -86,7 +87,6 @@ export class DatabaseMigrator {
         if (this.d.store.splits.has(id) || this.d.store.databases.get(id)?.splitOf) return false;
         return !!this.d.state.get(id);
       },
-      this.d.store.allRowsOf(db),
     );
   }
 

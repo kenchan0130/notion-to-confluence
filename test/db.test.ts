@@ -81,7 +81,7 @@ const resolvers: ValueResolvers = {
 };
 
 describe("field planning", () => {
-  const { fields, warnings } = planFields(db, undefined, (id) => id === OTHER_DB);
+  const { fields, warnings } = planFields(db, [], undefined, (id) => id === OTHER_DB);
 
   it("orders title first, then csv, paste, relation columns", () => {
     expect(fields[0]!.name).toBe("Name");
@@ -105,13 +105,13 @@ describe("field planning", () => {
   });
 
   it("degrades relations to unmigrated databases to text", () => {
-    const { fields: f2 } = planFields(db, undefined, () => false);
+    const { fields: f2 } = planFields(db, [], undefined, () => false);
     expect(f2.find((f) => f.name === "Blocks")).toMatchObject({ kind: "text", via: "csv" });
   });
 });
 
 describe("cell values", () => {
-  const { fields } = planFields(db, undefined, () => true);
+  const { fields } = planFields(db, [], undefined, () => true);
   const by = (n: string) => fields.find((f) => f.name === n)!;
 
   it("extracts typed values with notes for lossy cases", () => {
@@ -130,11 +130,10 @@ describe("cell values", () => {
     expect(toLink("https://example.com/a")).toBe("https://example.com/a");
     expect(toLink("  example.com/a/b ")).toBe("https://example.com/a/b");
     expect(toLink("mailto:someone@example.com")).toBe("mailto:someone@example.com");
-    expect(toLink("https://example.com/a b")).toBe("https://example.com/a%20b");
     expect(toLink("example.com:8080/a")).toBe("https://example.com:8080/a");
     expect(toLink("http://intranet/wiki")).toBe("http://intranet/wiki");
     for (const empty of ["", " ", "-", "—"]) expect(toLink(empty)).toBe("");
-    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a", "notes.txt", "v1.2", "example.com"]) expect(toLink(text)).toBeUndefined();
+    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a", "notes.txt", "v1.2", "example.com", "https://example.com see notes", "mailto:ask the team"]) expect(toLink(text)).toBeUndefined();
   });
 
   it("makes a URL property with text that is no link a text column, keeping the values", () => {
@@ -144,7 +143,7 @@ describe("cell values", () => {
     } as never;
     const rowWith = (link: string, doc: string) => ({ ...row, properties: { Link: { type: "url", url: link }, Doc: { type: "url", url: doc } } }) as never;
     const rows = [rowWith("https://example.com/a", "example.com/d"), rowWith("not needed", "-")];
-    const { fields, warnings } = planFields(linkDb, undefined, () => true, rows);
+    const { fields, warnings } = planFields(linkDb, rows, undefined, () => true);
     const f = (n: string) => fields.find((x) => x.name === n)!;
     expect(f("Link").kind).toBe("text");
     expect(f("Doc").kind).toBe("hyperlink");
@@ -217,7 +216,7 @@ describe("verification", () => {
   });
 
   it("reports mismatches, missing rows and missing fields", () => {
-    const { fields } = planFields(db, undefined, () => true);
+    const { fields } = planFields(db, [], undefined, () => true);
     const by = (n: string) => fields.find((x) => x.name === n)!;
     const f = [by("Name"), by("Status")];
     const expected = new Map([
@@ -239,7 +238,7 @@ describe("verification", () => {
   });
 
   it("reports entries not in the export and rows imported twice", () => {
-    const { fields } = planFields(db, undefined, () => true);
+    const { fields } = planFields(db, [], undefined, () => true);
     const name = fields.find((x) => x.name === "Name")!;
     const nid = fields.find((x) => x.source.from === "notionId")!;
     const res = compareEntries({
@@ -322,7 +321,7 @@ describe("isBlankEntry with rich text", async () => {
 
 describe("csvLayout", () => {
   it("follows the grid order, with blanks under columns not filled by CSV", () => {
-    const { fields } = planFields(db, undefined, (id) => id === OTHER_DB);
+    const { fields } = planFields(db, [], undefined, (id) => id === OTHER_DB);
     const cols = csvFields(fields);
     const headers = [...fields.map((f) => f.name).reverse(), "Added later"];
     const layout = csvLayout(headers, cols);
@@ -332,7 +331,7 @@ describe("csvLayout", () => {
   });
 
   it("refuses when a CSV column is missing from the grid", () => {
-    const { fields } = planFields(db, undefined, (id) => id === OTHER_DB);
+    const { fields } = planFields(db, [], undefined, (id) => id === OTHER_DB);
     expect(() => csvLayout([], csvFields(fields))).toThrow(/columns missing/);
   });
 });
