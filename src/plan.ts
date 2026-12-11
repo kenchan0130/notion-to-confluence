@@ -6,6 +6,7 @@ import type { UserDirectory } from "./users.js";
 import type { Config } from "./config.js";
 import { baseTitle, planTitles } from "./titles.js";
 import { SpaceRouter } from "./spaces.js";
+import { type DatabaseSizeEstimate, describeLargeDatabase, largeDatabases } from "./db/size.js";
 
 export interface PlanReport {
   counts: {
@@ -22,6 +23,8 @@ export interface PlanReport {
   warningsByKind: Record<string, number>;
   warnings: ConvertWarning[];
   tree: string[];
+  /** Databases estimated near or over the size Confluence can still read through the API. */
+  largeDatabases: DatabaseSizeEstimate[];
   /** Objects whose Notion title is used more than once, with the Confluence title they get. */
   renamedTitles: Array<{ notionId: string; notionTitle: string; confluenceTitle: string }>;
 }
@@ -63,6 +66,9 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
   for (const [dsId, dbs] of store.contested)
     warnings.push({ pageId: [...dbs][0]!, kind: "other", message: `data source ${dsId} is listed by ${dbs.size} databases: ${[...dbs].join(", ")}` });
 
+  const large = largeDatabases(store);
+  for (const e of large) warnings.push({ pageId: e.notionId, kind: "other", message: describeLargeDatabase(e) });
+
   const warningsByKind: Record<string, number> = {};
   for (const w of warnings) warningsByKind[w.kind] = (warningsByKind[w.kind] ?? 0) + 1;
 
@@ -103,6 +109,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
       .map((u) => ({ notionUserId: u.notionUserId, name: u.name, email: u.email })),
     warningsByKind,
     warnings,
+    largeDatabases: large,
     tree,
     renamedTitles: all
       // Trimming and "Untitled" are not renames; only titles changed to stay unique are.

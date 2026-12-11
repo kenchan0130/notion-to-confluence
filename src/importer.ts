@@ -21,6 +21,7 @@ import type { DbJob } from "./db/migrator.js";
 import { isBlankEntry, type ApiEntry } from "./db/compare.js";
 import { runPool } from "./browser/pool.js";
 import { normalizeNotionId, MIGRATED_LABEL, notionIdLabel } from "./notion/ids.js";
+import { describeLargeDatabase, largeDatabases } from "./db/size.js";
 
 export interface ImportDeps {
   config: Config;
@@ -85,6 +86,8 @@ export class Importer {
 
 
   async run(opts: ImportOptions = {}): Promise<void> {
+    // Before anything is created: a database this large is better split first (databaseSplits).
+    for (const e of largeDatabases(this.d.store)) this.d.log(`warning: ${describeLargeDatabase(e)}`);
     try {
       await this.pass1(opts);
       await this.pass2(opts);
