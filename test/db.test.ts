@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toCsv } from "../src/db/csv.js";
 import { pasteCell, pasteTable } from "../src/db/paste.js";
 import { planFields, csvFields, pasteFields, relationFields } from "../src/db/schema.js";
-import { cellValue, csvText, toDateOnly, type ValueResolvers } from "../src/db/values.js";
+import { cellValue, csvText, isLink, toDateOnly, type ValueResolvers } from "../src/db/values.js";
 import { actualKey, compareEntries, expectedKey, indexByNotionId } from "../src/db/compare.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
 import { convertPage } from "../src/convert/blocks.js";
@@ -124,6 +124,20 @@ describe("cell values", () => {
     expect(cellValue(row, by("Blocks"), resolvers)).toEqual({ kind: "entryLink", entries: [{ entryId: "e-t1", title: "T1" }], unresolved: ["t2"] });
     expect(cellValue(row, by("Page"), resolvers)).toEqual({ kind: "pageLink", pages: [{ id: "555", title: "Write docs" }] });
     expect(cellValue(row, by("Created"), resolvers)).toEqual({ kind: "date", value: "2026-03-04" });
+  });
+
+  it("leaves text that is not a link out of link fields, with a note", () => {
+    const link = { ...by("Score"), name: "Link", kind: "hyperlink", source: { from: "property", property: "Link" } } as never;
+    const withUrl = (url: string | null) => ({ ...row, properties: { Link: { type: "url", url } } }) as never;
+    const notes: { message: string }[] = [];
+    expect(cellValue(withUrl("https://example.com/a"), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: "https://example.com/a" });
+    expect(cellValue(withUrl(null), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
+    expect(notes).toEqual([]);
+    for (const text of ["-", "not needed", "example.com/a", "see https://example.com/a", "javascript:alert(1)"])
+      expect(cellValue(withUrl(text), link, resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
+    expect(notes).toHaveLength(5);
+    expect(notes[0]!.message).toMatch(/is not a link/);
+    expect(isLink("mailto:someone@example.com")).toBe(true);
   });
 
   it("renders CSV text", () => {

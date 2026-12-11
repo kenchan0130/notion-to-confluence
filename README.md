@@ -411,6 +411,7 @@ Two gaps remain: a footer comment posted just before the stop, and not recorded 
 - **Database fields and entries are written by automating the Confluence UI.** This is not an officially supported path, and changes to the UI can break it. All DOM hooks are in `src/browser/selectors.ts`; those not yet exercised against a live site are marked `TODO(verify)`.
 - **Formulas and rollups are migrated as static values** from the time of the export. Confluence Databases has no formula equivalent.
 - **Dates keep only the date.** Time of day and the end of a range are dropped (and reported).
+- **Link fields hold only links.** Notion keeps any text in a URL property; text that is not an `http`, `https` or `mailto` link (such as `-` or a note) is not migrated, and is reported. Left in, it would also make the CSV import drop the other links of its row.
 - **Public API reads lag UI writes by 10 seconds or more.** Verification polls until the data appears.
 - **A Confluence database must stay under about 1 MB.** Larger ones answer 413 `DATABASE_TOO_LARGE` to the field and entry reads n2c relies on; split them with `databaseSplits`.
 - **Moving pages under a database through the API is not verified yet.** The UI allows it; if `import` reports `move` failures for rows of a split database, move those pages by hand.

@@ -179,8 +179,18 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
     }
     case "checkbox":
       return { kind: "checkbox", value: Boolean(p?.checkbox) };
-    case "hyperlink":
-      return { kind: "hyperlink", value: (p?.url as string | null) ?? null };
+    case "hyperlink": {
+      const url = ((p?.url as string | null) ?? "").trim();
+      if (!url) return { kind: "hyperlink", value: null };
+      // Notion keeps any text in a URL property; a Confluence link field takes only a link. With
+      // text in one link field of a row, the CSV import also drops that row's other links
+      // (seen 2026-12-11). So such text is left out, and reported.
+      if (!isLink(url)) {
+        note(`"${url}" is not a link and is not migrated (a Confluence link field holds only links)`);
+        return { kind: "hyperlink", value: null };
+      }
+      return { kind: "hyperlink", value: url };
+    }
     case "select": {
       if (!p) return { kind: "select", value: [] };
       if (p.type === "multi_select") {
@@ -221,6 +231,12 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
     case "pageLink":
       return { kind: "pageLink", pages: [] };
   }
+}
+
+/** Whether a URL property value is a link a Confluence link field accepts (http, https or mailto). */
+export function isLink(text: string): boolean {
+  if (/\s/.test(text) || !URL.canParse(text)) return false;
+  return ["http:", "https:", "mailto:"].includes(new URL(text).protocol);
 }
 
 /** Value as it appears in a CSV cell. */
