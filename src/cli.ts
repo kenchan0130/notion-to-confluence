@@ -194,7 +194,7 @@ program
   .description("convert the export offline and report unsupported blocks, unmapped users and the page tree")
   .action(async () => {
     const config = await cfg();
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const state = await MigrationState.load(config.statePath);
     const report = buildPlan(store, state, await loadUsers(config), config);
     await mkdir(config.outDir, { recursive: true });
@@ -215,7 +215,7 @@ program
   .option("--headed", "show the browser (debugging)")
   .action(async (o: { dryRun?: boolean; force?: boolean; skipDbContent?: boolean; browser?: string; concurrency?: number; headed?: boolean }) => {
     const config = await cfg();
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const stale = store.staleExportProblem();
     if (stale) throw new Error(stale);
     const client = await confluenceClient(config);
@@ -370,7 +370,7 @@ program
   .action(async () => {
     const config = await cfg();
     const client = await confluenceClient(config);
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const state = await MigrationState.load(config.statePath);
     const spaces = new SpaceRouter(config, store);
     await spaces.resolve(client);
@@ -398,7 +398,7 @@ program
   .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
   .action(async (o: { dump?: boolean; fromDump?: string; storeSession?: boolean }) => {
     const config = await cfg();
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     let source: RecordSource;
     let close = async () => undefined as void;
     if (o.fromDump) source = await DumpRecordSource.load(o.fromDump);
@@ -435,7 +435,7 @@ program
   .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
   .action(async (o: { dump?: boolean; fromDump?: string; storeSession?: boolean }) => {
     const config = await cfg();
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const users = await loadUsers(config);
     const spaces = new SpaceRouter(config, store); // offline: spaces given by key show as "key:<KEY>"
     // Only restrictionsFor is used, which reads config, store, spaces and users (no API calls).
@@ -501,7 +501,7 @@ program
   .description("cross-check the export, the state file and Confluence")
   .action(async () => {
     const config = await cfg();
-    const store = await ExportStore.load(config.outDir);
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const stale = store.staleExportProblem();
     if (stale) log(`warning: ${stale}`);
     const report = await verify(

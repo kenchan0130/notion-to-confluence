@@ -45,7 +45,7 @@ export interface ImportFailure {
   notionId: string;
   kind: "page" | "database";
   title: string;
-  step: "create" | "body" | "comments";
+  step: "create" | "body" | "comments" | "move";
   error: string;
 }
 
@@ -161,6 +161,7 @@ export class Importer {
       if (existing) {
         // Finish setup steps an earlier run may not have reached (crash right after create).
         if (!opts.dryRun) await this.secure(obj, existing.confluenceId);
+        await this.placeSplitRow(obj, opts);
         if (++checked % 25 === 0) log(`  checked labels and restrictions of ${checked}/${all.length - todo} existing`);
         return;
       }
@@ -178,6 +179,7 @@ export class Importer {
         kind: obj.kind === "database" ? "database" : isRow ? "database-row" : "page",
         confluenceId: created.id,
         spaceId,
+        ...(parentId && this.splitPartOf(obj) ? { parentId } : {}),
         ...(created.version ? { version: created.version } : {}),
         ...(created.webui ? { webui: created.webui } : {}),
       });
@@ -190,7 +192,87 @@ export class Importer {
     // objects on one level are independent and run in parallel (the client throttles requests).
     // A dry run stays sequential so its output reads in tree order.
     for (const level of this.levels(all)) await runPool(level, opts.dryRun ? 1 : this.d.config.confluence.concurrency, one);
+    if (this.splitMoves) log(
+        opts.dryRun
+          ? `  [dry-run] up to ${this.splitMoves} row pages to move under their part of a split database (where each page is now is checked when importing)`
+          : `  moved ${this.splitMoves} row pages under their part of a split database`,
+      );
+    this.noteSplitOrigins();
   }
+
+  /**
+   * A database made before its Notion database was split is no longer used (nothing reads or
+   * writes it). Say so, so it can be deleted once its row pages have moved.
+   */
+  private noteSplitOrigins() {
+    const { store, state, log } = this.d;
+    for (const [notionId, parts] of store.splits) {
+      const old = state.get(notionId);
+      if (!old) continue;
+      const titles = parts.map((p) => `"${this.titleOf(store.databases.get(p)!)}"`).join(", ");
+      log(
+        `  database ${old.confluenceId} was made for Notion database ${notionId} before it was split into ${titles}; ` +
+          `n2c no longer uses it. Once every row page has moved (no "move" failures), delete it in Confluence.`,
+      );
+    }
+  }
+
+  /** The part (of a split database) a row belongs to, or undefined. */
+  private splitPartOf(obj: ExportedPage | ExportedDatabase): string | undefined {
+    if (obj.kind !== "page") return undefined;
+    const pid = this.d.store.parentOf(obj);
+    return pid && this.d.store.databases.get(pid)?.splitOf ? pid : undefined;
+  }
+
+  /**
+   * A row page of a database that was split after the row was created sits under the database
+   * made before the split: move it under its part. Pages are moved, never recreated, so their
+   * links, comments and history stay.
+   */
+  private async placeSplitRow(obj: ExportedPage | ExportedDatabase, opts: ImportOptions) {
+    const part = this.splitPartOf(obj);
+    const m = this.d.state.get(obj.id);
+    if (!part || !m) return;
+    const target = this.d.state.get(part)?.confluenceId;
+    if (m.parentId && m.parentId === target) return;
+    if (opts.dryRun) {
+      this.splitMoves++;
+      return;
+    }
+    if (!target) return; // the part was not created (its failure is reported)
+    try {
+      const current = (await this.d.client.getPage(m.confluenceId)).parentId;
+      if (current !== target) {
+        // Moving under a database through the API is not verified yet: the first move runs
+        // alone and is checked; if it fails, no other row is moved.
+        const move = async () => {
+          await this.d.client.movePage(m.confluenceId, target);
+          const after = (await this.d.client.getPage(m.confluenceId)).parentId;
+          if (after !== target) throw new Error(`moved, but its parent is ${after ?? "none"} instead of database ${target}`);
+        };
+        if (!this.firstMove) {
+          this.firstMove = move();
+          await this.firstMove;
+        } else {
+          await this.firstMove.catch(() => {
+            throw new Error("not moved: the first move under a split database failed (see above)");
+          });
+          await move();
+        }
+        this.splitMoves++;
+      }
+      // A recorded entry is one of the database made before the split; the part gets new entries.
+      this.d.state.update(obj.id, { parentId: target, entryId: undefined });
+      await this.d.state.save();
+    } catch (e) {
+      this.fail(obj, "move", e);
+    }
+  }
+
+  private firstMove?: Promise<void>;
+
+  /** Row pages moved (dry run: to move) under their part of a split database in this run. */
+  private splitMoves = 0;
 
   /** Groups objects by tree depth (parents first). */
   private levels(all: Array<ExportedPage | ExportedDatabase>): Array<Array<ExportedPage | ExportedDatabase>> {
@@ -290,6 +372,9 @@ export class Importer {
     const toWrite = pages.filter((o) => {
       const m = state.get(o.id)!;
       if (opts.force || !m.bodyWritten || m.notionLastEditedTime !== o.lastEditedTime) return true;
+      // Links and embeds of a database split after the page was written still point at the
+      // database made before the split.
+      if (!m.splitLinked && this.d.store.referencesSplit(o)) return true;
       return m.bodyHash !== undefined && m.bodyHash !== bodyHash(o);
     });
     log(`[2/3] page bodies: ${toWrite.length} to write, ${pages.length - toWrite.length} up to date`);
@@ -298,7 +383,13 @@ export class Importer {
     // Pages are independent once they all exist (pass 1); write several at a time.
     await runPool(toWrite, this.d.config.confluence.concurrency, (obj) =>
       this.writeBody(obj).then(
-        () => log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`),
+        async () => {
+          if (this.d.store.referencesSplit(obj)) {
+            state.update(obj.id, { splitLinked: true });
+            await state.save();
+          }
+          log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
+        },
         (e) => this.fail(obj, "body", e),
       ),
     );
@@ -370,7 +461,7 @@ export class Importer {
       resolvePage: (notionId) => {
         // A link to a linked view goes to the database it shows.
         const view = this.d.store.linkedViews.get(normalizeNotionId(notionId));
-        const id = view ? view.sourceId : normalizeNotionId(notionId);
+        const id = view ? view.sourceId && this.d.store.canonicalId(view.sourceId) : this.d.store.canonicalId(notionId);
         if (!id) return undefined;
         const m = state.get(id);
         if (!m) return undefined;

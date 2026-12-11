@@ -88,6 +88,8 @@ export interface ExportedDatabase {
    * integration (Notion then lists no data source for the view).
    */
   linkedView?: { sourceDatabaseId?: string };
+  /** Set on a part of a split database (see `databaseSplits`): the Notion database it comes from. */
+  splitOf?: string;
   /** When this file was written (ISO). */
   _exportedAt?: string;
 }

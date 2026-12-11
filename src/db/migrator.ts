@@ -78,7 +78,12 @@ export class DatabaseMigrator {
     return planFields(
       db,
       (dsId) => this.d.store.dataSourceToDb.get(normalizeNotionId(dsId)),
-      (dbId) => !!this.d.state.get(normalizeNotionId(dbId)),
+      // A relation to a split database cannot point at one Confluence database: it stays text.
+      (dbId) => {
+        const id = normalizeNotionId(dbId);
+        if (this.d.store.splits.has(id) || this.d.store.databases.get(id)?.splitOf) return false;
+        return !!this.d.state.get(id);
+      },
     );
   }
 
@@ -184,6 +189,8 @@ export class DatabaseMigrator {
     // and for a while on databases nobody has opened in a browser yet.
     if (/\b404\b.*\/databases\/\d+\/(fields|entries)/.test(msg))
       msg += " (the database read API is not available for it: it needs Confluence Premium, and a new database may need to be opened once in a browser first; see README Limitations)";
+    if (/\b413\b.*\/databases\/\d+\//.test(msg) || /DATABASE_TOO_LARGE/.test(msg))
+      msg += " (the database holds more than the API can read, about 1 MB: split it with databaseSplits; see README Limitations)";
     this.report(job).error = msg;
     this.d.log(`database "${job.db.title}" failed: ${msg}`);
   }

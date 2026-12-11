@@ -309,6 +309,29 @@ Extra columns are added: `Notion ID`, `Created`, `Last edited`, `Page` (the row'
 
 Databases are processed in parallel (`--concurrency`); each runs in its own browser tab.
 
+### Splitting a large database (`databaseSplits`)
+
+A Confluence database that holds more than about 1 MB can no longer be read through the public API: `/fields` and `/entries` answer 413 `DATABASE_TOO_LARGE`. n2c needs those reads, so such a database fails on every run, and the failure says so. Size grows with rows times columns; one seen case was about 1.6 KB per row with the user and page columns still empty, so plan for well under 600 rows per database. Split it into several Confluence databases:
+
+```json
+"databaseSplits": [
+  {
+    "notionId": "<Notion database id>",
+    "parts": [
+      { "key": "open", "titleSuffix": " (open)", "where": { "statusGroups": ["To-do", "In progress"] } },
+      { "key": "done-2025", "titleSuffix": " (done 2025)", "where": { "statusGroups": ["Complete"], "createdBefore": "2026-01-01" } },
+      { "key": "done-2026", "titleSuffix": " (done 2026)", "where": { "statusGroups": ["Complete"], "createdFrom": "2026-01-01" } }
+    ]
+  }
+]
+```
+
+- Each part becomes a database of its own, under the Notion database's parent, titled with the Notion title plus `titleSuffix`, with the same fields and the rows its `where` matches. `statusGroups` are the status property's groups as Notion names them (give `statusProperty` when there are several status properties); `createdFrom` (inclusive) and `createdBefore` (exclusive) compare the row's creation time; a bare date means midnight UTC, so give an offset for local midnight (`"2026-01-01T00:00:00+09:00"`). Every row must match exactly one part, or every command that reads the export stops and names the rows.
+- `key` identifies a part across runs (its state, labels and titles hang on it): keep it when changing `titleSuffix`.
+- Links and mentions of the Notion database go to the first part. Rules (`spaces`, `restrictions`) that name the Notion database apply to every part.
+- A relation to a split database cannot point at one database: it becomes a text column with Notion ids, and `plan` and `import` warn.
+- Splitting after an import: row pages already migrated sit under the database made before the split. `import` creates the parts and moves those pages under their part (pages are moved, not recreated, so links, comments and history stay). That database is then no longer used; `import` names it. Pages that link to, mention or embed the Notion database (or a linked view of it) are written again once, so they point at the first part. The first move runs alone and is checked; if it fails, no other row is moved. Delete the old database in Confluence only after `import` reports every row page moved and no `move` failures, and even then untick "move all items to the trash" in the delete dialog, so a page left under it moves up instead.
+
 ### Browser backends
 
 | `browser.backend` | Behavior |
@@ -341,6 +364,7 @@ See `n2c.config.example.json`. Main keys:
 | `browser.*` | Browser automation: `backend`, `headless`, `chromeChannel`, `executablePath`, `lightpanda`, `concurrency`, `csvChunkRows`, `pasteChunkRows`. |
 | `sharing.*` | `n2c sharing-report`: `notionOrigin` (the page opened for the login, default `https://app.notion.com`; requests then go to whichever Notion host the window is on) and `principalMap` (Notion group/teamspace id or name, or `workspace` → Confluence group id). |
 | `network.maxWaitMinutes` | When Notion or Confluence cannot be reached, requests pause and wait up to this long (default 30) for it to answer again before they fail. |
+| `databaseSplits` | Notion databases migrated as several Confluence databases, because one would exceed what the API can read (see [Splitting a large database](#splitting-a-large-database-databasesplits)). |
 | `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id (for pages and databases alike). The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
 
 ## Throughput
@@ -373,6 +397,8 @@ Two gaps remain: a footer comment posted just before the stop, and not recorded 
 - **Formulas and rollups are migrated as static values** from the time of the export. Confluence Databases has no formula equivalent.
 - **Dates keep only the date.** Time of day and the end of a range are dropped (and reported).
 - **Public API reads lag UI writes by 10 seconds or more.** Verification polls until the data appears.
+- **A Confluence database must stay under about 1 MB.** Larger ones answer 413 `DATABASE_TOO_LARGE` to the field and entry reads n2c relies on; split them with `databaseSplits`.
+- **Moving pages under a database through the API is not verified yet.** The UI allows it; if `import` reports `move` failures for rows of a split database, move those pages by hand.
 - **Reading database fields and entries needs Confluence Premium.** On a Standard site `/wiki/api/v2/databases/{id}/fields` and `/entries` answer 404 `DATABASE_NOT_FOUND` for every database and n2c needs them to find earlier work and to verify; such a failure says so. Observed once and not yet understood: after switching to Premium, a database became readable some minutes after someone opened it in a normal browser, while opening it through n2c's browser was not enough. If databases keep failing with this 404 on a Premium site, open each once in a browser and run `import` again a few minutes later.
 - Values whose field type was changed later in the UI read back as empty through the public API (observed on a live site), so fields are created with the right type before values are imported.
 - **Linked database views do not keep their own filters, sorts or layout.** They show the source database as it is migrated. The export tells views apart by the parent of their data source; links and mentions of a view lead to the source database. An export made before this (data sources without their owner) must be refreshed with `export --update` (`--resume` keeps the old files) before `import`, which otherwise refuses to run (`plan` and `verify` warn).

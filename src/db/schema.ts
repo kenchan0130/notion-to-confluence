@@ -159,7 +159,7 @@ export function planFields(
     if (p.type === "relation") {
       const target = p.relation?.database_id ?? (p.relation?.data_source_id ? resolveDataSourceDb(p.relation.data_source_id) : undefined);
       if (target && isMigrated(target)) plan.relationTargetDatabaseId = target;
-      else warnings.push({ property: name, message: "relation target database is not part of the migration (kept as Notion ids in a text column)" });
+      else warnings.push({ property: name, message: "relation target database is not part of the migration, or is split into several (kept as Notion ids in a text column)" });
       if (!plan.relationTargetDatabaseId) {
         plan.kind = "text";
         plan.via = "csv";

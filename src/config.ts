@@ -20,6 +20,12 @@ const RestrictionRule = z.object({
 }).refine((r) => r.ownerOnly || r.read || r.update, { message: "a restriction rule needs read, update or ownerOnly" });
 export type RestrictionRule = z.infer<typeof RestrictionRule>;
 
+/** A date (midnight UTC) or a date-time with Z or an offset: the same instant on every machine. */
+const isoInstant = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/, "use YYYY-MM-DD or a date-time with Z or an offset")
+  .refine((v) => !Number.isNaN(Date.parse(v)), "not a valid date");
+
 export const ConfigSchema = z.object({
   notion: z.object({
     /** Root page or database ids to export. Empty until set by hand or by `n2c roots --write`; export needs at least one. */
@@ -91,6 +97,43 @@ export const ConfigSchema = z.object({
         .object({ notionIds: z.array(z.string()).min(1), spaceId: z.string().optional(), spaceKey: z.string().optional(), parentId: z.string().optional() })
         .refine((r) => !!r.spaceId !== !!r.spaceKey, { message: "give exactly one of spaceId or spaceKey" }),
     )
+    .default([]),
+  /**
+   * Notion databases to migrate as several Confluence databases. A Confluence database holding
+   * more than about 1 MB can no longer be read through the API (413 DATABASE_TOO_LARGE), which
+   * n2c needs. Each part gets the same fields and the rows that match its `where`; every row
+   * must match exactly one part. Links to the Notion database go to the first part.
+   */
+  databaseSplits: z
+    .array(
+      z.object({
+        notionId: z.string(),
+        /** Status property that `statusGroups` refers to; may be left out when there is only one. */
+        statusProperty: z.string().optional(),
+        parts: z
+          .array(
+            z.object({
+              /** Stable key of the part (its identity across runs); keep it when changing the suffix. */
+              key: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase letters, digits and hyphens"),
+              /** Appended to the database title, e.g. " (2025 H1)". */
+              titleSuffix: z.string().min(1),
+              where: z
+                .object({
+                  /** Status groups as Notion names them (e.g. "To-do", "In progress", "Complete"). */
+                  statusGroups: z.array(z.string()).min(1).optional(),
+                  /** Row creation time, ISO date (UTC) or date-time with offset: from (inclusive) and before (exclusive). */
+                  createdFrom: isoInstant.optional(),
+                  createdBefore: isoInstant.optional(),
+                })
+                .default({}),
+            }),
+          )
+          .min(2),
+      }),
+    )
+    .refine((a) => new Set(a.map((x) => x.notionId.replace(/-/g, "").toLowerCase())).size === a.length, {
+      message: "a database is listed more than once",
+    })
     .default([]),
   browser: z
     .object({
