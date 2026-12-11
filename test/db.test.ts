@@ -131,8 +131,10 @@ describe("cell values", () => {
     expect(toLink("  example.com/a/b ")).toBe("https://example.com/a/b");
     expect(toLink("mailto:someone@example.com")).toBe("mailto:someone@example.com");
     expect(toLink("https://example.com/a b")).toBe("https://example.com/a%20b");
+    expect(toLink("example.com:8080/a")).toBe("https://example.com:8080/a");
+    expect(toLink("http://intranet/wiki")).toBe("http://intranet/wiki");
     for (const empty of ["", " ", "-", "—"]) expect(toLink(empty)).toBe("");
-    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a"]) expect(toLink(text)).toBeUndefined();
+    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a", "notes.txt", "v1.2", "example.com"]) expect(toLink(text)).toBeUndefined();
   });
 
   it("makes a URL property with text that is no link a text column, keeping the values", () => {

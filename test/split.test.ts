@@ -118,6 +118,8 @@ describe("databaseSplits", () => {
     // Links to the database go to the first part.
     expect(s.canonicalId(D.replace(/-/g, ""))).toBe(open);
     expect(s.databaseTarget(D)).toEqual({ id: open, isInline: false });
+    // Columns are planned from the rows of all parts, so every part gets the same types.
+    expect(s.allRowsOf(part(d25!)).map((r) => r.id).sort()).toEqual([10, 11, 12, 13].map(id).sort());
   });
 
   it("compares creation times as instants, offsets included", () => {

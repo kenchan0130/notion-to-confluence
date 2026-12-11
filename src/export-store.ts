@@ -75,6 +75,18 @@ export class ExportStore {
    * Whether a page's content names a split database or a linked view of one (as a link,
    * mention or embed), by id in dashed or compact form.
    */
+  /**
+   * Every row of a database, and of all parts when it is split: columns are planned from these,
+   * so all parts of a split database get the same column types.
+   */
+  allRowsOf(db: ExportedDatabase): ExportedPage[] {
+    const root = db.splitOf ?? db.id;
+    const ids = new Set<string>();
+    for (const d of [db, ...this.databases.values()])
+      if ((d.splitOf ?? d.id) === root) for (const ds of d.dataSources) for (const id of ds.rowIds) ids.add(normalizeNotionId(id));
+    return [...ids].map((id) => this.pages.get(id)).filter((p): p is ExportedPage => !!p);
+  }
+
   referencesSplit(page: ExportedPage): boolean {
     if (!this.splits.size) return false;
     this.splitRefs ??= [...this.splits.keys()]

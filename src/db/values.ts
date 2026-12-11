@@ -235,18 +235,22 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
 
 /**
  * A URL property value as a link a Confluence link field takes (http, https or mailto): "" for
- * an empty value or a placeholder ("-"), undefined for text that is no link. A host and path without a scheme
- * ("example.com/a") gets https://. Spaces inside are encoded.
+ * an empty value or a placeholder ("-"), undefined for text that is no link. A host and path
+ * without a scheme ("example.com/a") gets https://. Spaces inside are encoded.
  * TODO(verify): which other schemes Confluence link fields accept.
  */
 export function toLink(text: string): string | undefined {
   let t = text.trim();
   // Only dashes and the like ("-", "—"): a placeholder for no link.
   if (!/[\p{L}\p{N}]/u.test(t)) return "";
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#]\S*)?$/i.test(t)) t = `https://${t}`;
+  // A host (last label letters only) followed by a path, without a scheme: "example.com/a".
+  // Not "notes.txt" or "v1.2", which are text. "example.com:8080/a" has no scheme either.
+  const hasScheme = /^[a-z][a-z0-9+.-]*:(?!\d+(\/|$))/i.test(t);
+  if (!hasScheme && /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?\/\S*$/i.test(t)) t = `https://${t}`;
   if (!URL.canParse(t)) return undefined;
   const u = new URL(t);
-  if (!["http:", "https:", "mailto:"].includes(u.protocol) || (u.protocol !== "mailto:" && !u.hostname.includes("."))) return undefined;
+  if (!["http:", "https:", "mailto:"].includes(u.protocol)) return undefined;
+  if (u.protocol !== "mailto:" && !u.hostname) return undefined;
   return t.replace(/\s/g, (c) => encodeURIComponent(c));
 }
 
