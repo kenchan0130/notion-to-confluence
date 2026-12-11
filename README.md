@@ -86,6 +86,11 @@ and databases that were shared with it, and everything under them.
    `notion.rootIds` with them and prints what was added and removed; `export` with no root ids
    says to run it. Notion has no connection setting for a whole teamspace: share each
    top-level page (the Content access picker can select several at once).
+   A root can also be a single row page of a database that is not migrated (say, the few rows
+   other pages link to). It becomes a page; its properties, which no database entry holds,
+   are shown as a name/value table at the top of its body (empty ones left out; a relation to
+   a page that is not migrated is counted, not linked). Put it under a page of your choice
+   with a `spaces` rule's `parentId`.
 6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
    simply missing. `n2c sharing-report` shows who can open each object in Notion.
 
