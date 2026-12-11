@@ -72,6 +72,26 @@ export class ExportStore {
   private readonly splitRefCache = new Map<string, boolean>();
 
   /**
+   * Every row of a database, and of all parts when it is split: columns are planned from these,
+   * so all parts of a split database get the same column types.
+   */
+  allRowsOf(db: ExportedDatabase): ExportedPage[] {
+    const root = db.splitOf ?? db.id;
+    if (!this.rowsByRoot) {
+      // Built once: databases and splits are set up before anything plans columns.
+      const byRoot = new Map<string, Set<string>>();
+      for (const d of this.databases.values()) {
+        const ids = byRoot.get(d.splitOf ?? d.id) ?? new Set<string>();
+        for (const ds of d.dataSources) for (const id of ds.rowIds) ids.add(normalizeNotionId(id));
+        byRoot.set(d.splitOf ?? d.id, ids);
+      }
+      this.rowsByRoot = new Map([...byRoot].map(([k, ids]) => [k, [...ids].map((id) => this.pages.get(id)).filter((p): p is ExportedPage => !!p)]));
+    }
+    return this.rowsByRoot.get(root) ?? [];
+  }
+  private rowsByRoot?: Map<string, ExportedPage[]>;
+
+  /**
    * Whether a page's content names a split database or a linked view of one (as a link,
    * mention or embed), by id in dashed or compact form.
    */

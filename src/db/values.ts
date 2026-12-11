@@ -179,8 +179,18 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
     }
     case "checkbox":
       return { kind: "checkbox", value: Boolean(p?.checkbox) };
-    case "hyperlink":
-      return { kind: "hyperlink", value: (p?.url as string | null) ?? null };
+    case "hyperlink": {
+      const raw = ((p?.url as string | null) ?? "").trim();
+      const url = toLink(raw);
+      if (raw && url === "") note(`"${raw}" is taken as no link (left empty)`);
+      // planFields makes a URL property with text that is no link a text column; this is for a
+      // row outside the rows it saw. A link field takes only links.
+      if (url === undefined) {
+        note("the value is not a link and is not migrated (a Confluence link field holds only links)");
+        return { kind: "hyperlink", value: null };
+      }
+      return { kind: "hyperlink", value: url || null };
+    }
     case "select": {
       if (!p) return { kind: "select", value: [] };
       if (p.type === "multi_select") {
@@ -221,6 +231,28 @@ export function cellValue(row: ExportedPage, field: FieldPlan, r: ValueResolvers
     case "pageLink":
       return { kind: "pageLink", pages: [] };
   }
+}
+
+/**
+ * A URL property value as a link a Confluence link field takes (http, https or mailto): "" for
+ * an empty value or a placeholder ("-"), undefined for text that is no link. A host and path
+ * without a scheme ("example.com/a") gets https://. A value with spaces is text.
+ * TODO(verify): which other schemes Confluence link fields accept.
+ */
+export function toLink(text: string): string | undefined {
+  let t = text.trim();
+  // Only dashes and the like ("-", "—"): a placeholder for no link.
+  if (!/[\p{L}\p{N}]/u.test(t)) return "";
+  // A host (last label letters only) followed by a path, without a scheme: "example.com/a".
+  // Not "notes.txt" or "v1.2", which are text. "example.com:8080/a" has no scheme either.
+  const hasScheme = /^[a-z][a-z0-9+.-]*:(?!\d+(\/|$))/i.test(t);
+  if (!hasScheme && /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?\/\S*$/i.test(t)) t = `https://${t}`;
+  // Words around or inside ("https://example.com see notes", "mailto:ask the team"): text.
+  if (/\s/.test(t) || !URL.canParse(t)) return undefined;
+  const u = new URL(t);
+  if (!["http:", "https:", "mailto:"].includes(u.protocol)) return undefined;
+  if (u.protocol !== "mailto:" && !u.hostname) return undefined;
+  return t;
 }
 
 /** Value as it appears in a CSV cell. */

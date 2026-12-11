@@ -42,7 +42,7 @@ const row = (n: number, notes: string): ExportedPage =>
 
 describe("database size estimate", () => {
   it("counts filled cells and their UTF-8 text, not empty cells, ids or styles", () => {
-    const { fields } = planFields(db([]));
+    const { fields } = planFields(db([]), []);
     const full = estimateDatabaseSize(db([]), [row(1, "あいう")], fields).bytes;
     const empty = estimateDatabaseSize(db([]), [row(1, "")], fields).bytes;
     // The Notes cell: 225 bytes and three 3-byte characters; an empty cell costs nothing.

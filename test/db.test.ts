@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toCsv } from "../src/db/csv.js";
 import { pasteCell, pasteTable } from "../src/db/paste.js";
 import { planFields, csvFields, pasteFields, relationFields } from "../src/db/schema.js";
-import { cellValue, csvText, toDateOnly, type ValueResolvers } from "../src/db/values.js";
+import { cellValue, csvText, toDateOnly, toLink, type ValueResolvers } from "../src/db/values.js";
 import { actualKey, compareEntries, expectedKey, indexByNotionId } from "../src/db/compare.js";
 import type { ExportedDatabase, ExportedPage } from "../src/notion/model.js";
 import { convertPage } from "../src/convert/blocks.js";
@@ -81,7 +81,7 @@ const resolvers: ValueResolvers = {
 };
 
 describe("field planning", () => {
-  const { fields, warnings } = planFields(db, undefined, (id) => id === OTHER_DB);
+  const { fields, warnings } = planFields(db, [], undefined, (id) => id === OTHER_DB);
 
   it("orders title first, then csv, paste, relation columns", () => {
     expect(fields[0]!.name).toBe("Name");
@@ -105,13 +105,13 @@ describe("field planning", () => {
   });
 
   it("degrades relations to unmigrated databases to text", () => {
-    const { fields: f2 } = planFields(db, undefined, () => false);
+    const { fields: f2 } = planFields(db, [], undefined, () => false);
     expect(f2.find((f) => f.name === "Blocks")).toMatchObject({ kind: "text", via: "csv" });
   });
 });
 
 describe("cell values", () => {
-  const { fields } = planFields(db, undefined, () => true);
+  const { fields } = planFields(db, [], undefined, () => true);
   const by = (n: string) => fields.find((f) => f.name === n)!;
 
   it("extracts typed values with notes for lossy cases", () => {
@@ -124,6 +124,35 @@ describe("cell values", () => {
     expect(cellValue(row, by("Blocks"), resolvers)).toEqual({ kind: "entryLink", entries: [{ entryId: "e-t1", title: "T1" }], unresolved: ["t2"] });
     expect(cellValue(row, by("Page"), resolvers)).toEqual({ kind: "pageLink", pages: [{ id: "555", title: "Write docs" }] });
     expect(cellValue(row, by("Created"), resolvers)).toEqual({ kind: "date", value: "2026-03-04" });
+  });
+
+  it("reads URL property values as links", () => {
+    expect(toLink("https://example.com/a")).toBe("https://example.com/a");
+    expect(toLink("  example.com/a/b ")).toBe("https://example.com/a/b");
+    expect(toLink("mailto:someone@example.com")).toBe("mailto:someone@example.com");
+    expect(toLink("example.com:8080/a")).toBe("https://example.com:8080/a");
+    expect(toLink("http://intranet/wiki")).toBe("http://intranet/wiki");
+    for (const empty of ["", " ", "-", "—"]) expect(toLink(empty)).toBe("");
+    for (const text of ["not needed", "対応中", "see https://example.com/a", "javascript:alert(1)", "localhost/a", "notes.txt", "v1.2", "example.com", "https://example.com see notes", "mailto:ask the team"]) expect(toLink(text)).toBeUndefined();
+  });
+
+  it("makes a URL property with text that is no link a text column, keeping the values", () => {
+    const linkDb = {
+      ...db,
+      dataSources: [{ ...db.dataSources[0]!, properties: { Name: { type: "title" }, Link: { type: "url" }, Doc: { type: "url" } } }],
+    } as never;
+    const rowWith = (link: string, doc: string) => ({ ...row, properties: { Link: { type: "url", url: link }, Doc: { type: "url", url: doc } } }) as never;
+    const rows = [rowWith("https://example.com/a", "example.com/d"), rowWith("not needed", "-")];
+    const { fields, warnings } = planFields(linkDb, rows, undefined, () => true);
+    const f = (n: string) => fields.find((x) => x.name === n)!;
+    expect(f("Link").kind).toBe("text");
+    expect(f("Doc").kind).toBe("hyperlink");
+    expect(warnings.map((w) => w.property)).toContain("Link");
+    expect(cellValue(rows[1]!, f("Link"), resolvers)).toEqual({ kind: "text", value: "not needed" });
+    expect(cellValue(rows[0]!, f("Doc"), resolvers)).toEqual({ kind: "hyperlink", value: "https://example.com/d" });
+    const notes: { message: string }[] = [];
+    expect(cellValue(rows[1]!, f("Doc"), resolvers, notes as never)).toEqual({ kind: "hyperlink", value: null });
+    expect(notes[0]!.message).toMatch(/no link/);
   });
 
   it("renders CSV text", () => {
@@ -187,7 +216,7 @@ describe("verification", () => {
   });
 
   it("reports mismatches, missing rows and missing fields", () => {
-    const { fields } = planFields(db, undefined, () => true);
+    const { fields } = planFields(db, [], undefined, () => true);
     const by = (n: string) => fields.find((x) => x.name === n)!;
     const f = [by("Name"), by("Status")];
     const expected = new Map([
@@ -209,7 +238,7 @@ describe("verification", () => {
   });
 
   it("reports entries not in the export and rows imported twice", () => {
-    const { fields } = planFields(db, undefined, () => true);
+    const { fields } = planFields(db, [], undefined, () => true);
     const name = fields.find((x) => x.name === "Name")!;
     const nid = fields.find((x) => x.source.from === "notionId")!;
     const res = compareEntries({
@@ -292,7 +321,7 @@ describe("isBlankEntry with rich text", async () => {
 
 describe("csvLayout", () => {
   it("follows the grid order, with blanks under columns not filled by CSV", () => {
-    const { fields } = planFields(db, undefined, (id) => id === OTHER_DB);
+    const { fields } = planFields(db, [], undefined, (id) => id === OTHER_DB);
     const cols = csvFields(fields);
     const headers = [...fields.map((f) => f.name).reverse(), "Added later"];
     const layout = csvLayout(headers, cols);
@@ -302,7 +331,7 @@ describe("csvLayout", () => {
   });
 
   it("refuses when a CSV column is missing from the grid", () => {
-    const { fields } = planFields(db, undefined, (id) => id === OTHER_DB);
+    const { fields } = planFields(db, [], undefined, (id) => id === OTHER_DB);
     expect(() => csvLayout([], csvFields(fields))).toThrow(/columns missing/);
   });
 });

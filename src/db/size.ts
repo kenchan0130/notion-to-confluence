@@ -95,6 +95,7 @@ export function largeDatabases(store: ExportStore, skip: (notionDbId: string) =>
       // The same columns as the import writes: a relation to a split database is a text column.
       const { fields } = planFields(
         db,
+        store.allRowsOf(db),
         (dsId) => store.dataSourceToDb.get(normalizeNotionId(dsId)),
         (dbId) => {
           const id = normalizeNotionId(dbId);
