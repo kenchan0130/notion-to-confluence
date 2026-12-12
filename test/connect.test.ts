@@ -12,6 +12,9 @@ const HIDDEN = id(4); // restricted, not exported
 const INNER = id(5); // inside HIDDEN, inherits from it
 const INNER_RESTRICTED = id(6); // inside HIDDEN, its own sharing
 const DELETED = id(7);
+const NEW_PAGE = id(8); // created after the export, inherits the connection
+const HIDDEN_COLUMN = id(9); // a block the export lacks, holding a restricted page
+const IN_COLUMN = id(10);
 const SPACE = id(90);
 const BOT = id(91);
 const OTHER_BOT = id(92);
@@ -49,7 +52,11 @@ const setup = (hiddenPermissions: unknown[]) => {
   store.addPage(page(PARENT, [{ id: TOGGLE, type: "toggle", has_children: true, _children: [] }]));
   const source = new FakeSource([
     block(ROOT, { type: "page", content: [PARENT], permissions: [bot(BOT), bot(OTHER_BOT)] }),
-    block(PARENT, { type: "page", content: [TOGGLE, DELETED] }),
+    block(PARENT, { type: "page", content: [TOGGLE, DELETED, NEW_PAGE, HIDDEN_COLUMN] }),
+    block(NEW_PAGE, { type: "page", properties: { title: [["New"]] } }),
+    block(HIDDEN_COLUMN, { type: "column_list", content: [IN_COLUMN] }),
+    block(IN_COLUMN, { type: "collection_view_page", collection_id: id(11), permissions: [{ type: "restricted_permission" }] }),
+    { table: "collection", id: id(11), value: { name: [["Ledger"]] } },
     block(TOGGLE, { type: "toggle", content: [HIDDEN] }),
     block(HIDDEN, { type: "page", properties: { title: [["Payroll"]] }, content: [INNER, INNER_RESTRICTED], permissions: hiddenPermissions }),
     block(INNER, { type: "page", properties: { title: [["Inner"]] } }),
@@ -65,16 +72,19 @@ describe("connect", () => {
     const plan = await planConnections({ store, source, rootIds: [ROOT], botId: BOT });
     expect(plan.botId).toBe(BOT);
     expect(plan.role).toEqual(ROLE);
-    expect(plan.targets.map((t) => [t.id, t.title, t.reason, t.exportedParent, t.connected])).toEqual([
+    const rows = plan.targets.map((t) => [t.id, t.title, t.reason, t.exportedParent, t.connected]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    expect(rows).toEqual([
       [HIDDEN, "Payroll", "hidden", PARENT, false],
       [INNER_RESTRICTED, "Own sharing", "restricted-inside", PARENT, false],
+      [NEW_PAGE, "New", "not-exported", PARENT, false],
+      [IN_COLUMN, "Ledger", "restricted-inside", PARENT, false],
     ]);
   });
 
   it("marks a page that already has the integration", async () => {
-    const { store, source } = setup([bot(BOT)]);
+    const { store, source } = setup([{ type: "restricted_permission" }, bot(BOT)]);
     const plan = await planConnections({ store, source, rootIds: [ROOT], botId: BOT });
-    expect(plan.targets[0]).toMatchObject({ id: HIDDEN, connected: true });
+    expect(plan.targets.find((t) => t.id === HIDDEN)).toMatchObject({ id: HIDDEN, reason: "hidden", connected: true });
   });
 
   it("takes the integration every root shares, or asks which one", () => {

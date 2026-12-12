@@ -79,6 +79,8 @@ export class NotionExporter {
   private readonly paths: ExportPaths;
   private readonly seen = new Set<string>();
   private readonly refresh: Set<string>;
+  /** --update: the refreshIds that were read again in this run. */
+  readonly refreshed = new Set<string>();
   private readonly queue: Array<{ kind: "page" | "database" | "unknown"; id: string }> = [];
   private readonly log: (msg: string) => void;
   private readonly download: (url: string, dest: string) => Promise<void>;
@@ -318,6 +320,7 @@ export class NotionExporter {
       _exportedAt: startedAt,
     };
     await writeFileAtomic(dest, JSON.stringify(out, null, 2));
+    if (this.refresh.has(id)) this.refreshed.add(id);
   }
 
   private async exportBlocks(parentBlockId: string): Promise<ExportedBlock[]> {

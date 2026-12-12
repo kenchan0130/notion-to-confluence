@@ -113,9 +113,15 @@ async function safeReaddir(dir: string): Promise<string[]> {
  * `n2c connect` adds the parents of what it shared, whose stored bodies do not list it yet.
  */
 export async function readRefreshIds(paths: ExportPaths): Promise<string[]> {
-  const raw = await readFile(join(paths.root, "refresh.json"), "utf8").catch(() => undefined);
+  const file = join(paths.root, "refresh.json");
+  const raw = await readFile(file, "utf8").catch(() => undefined);
   if (!raw) return [];
-  const ids = (JSON.parse(raw) as { ids?: unknown }).ids;
+  let ids: unknown;
+  try {
+    ids = (JSON.parse(raw) as { ids?: unknown }).ids;
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON (${e instanceof Error ? e.message : String(e)}); fix or delete it`);
+  }
   return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
 }
 
@@ -125,6 +131,10 @@ export async function writeRefreshIds(paths: ExportPaths, ids: Iterable<string>)
   await writeFileAtomic(join(paths.root, "refresh.json"), JSON.stringify({ ids: all }, null, 2));
 }
 
-export async function clearRefreshIds(paths: ExportPaths): Promise<void> {
-  await rm(join(paths.root, "refresh.json"), { force: true });
+/** Drops the pages that were read again; returns those left. The file goes when none are. */
+export async function removeRefreshIds(paths: ExportPaths, done: ReadonlySet<string>): Promise<string[]> {
+  const left = (await readRefreshIds(paths)).filter((id) => !done.has(id));
+  if (left.length) await writeFileAtomic(join(paths.root, "refresh.json"), JSON.stringify({ ids: left }, null, 2));
+  else await rm(join(paths.root, "refresh.json"), { force: true });
+  return left;
 }

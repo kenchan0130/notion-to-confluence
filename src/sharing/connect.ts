@@ -32,10 +32,14 @@ export interface ConnectTarget {
   spaceId?: string;
   /** The exported page whose body will list the object once it is shared (re-read by export). */
   exportedParent: string;
-  /** Why it was chosen. */
-  reason: "hidden" | "restricted-inside";
-  /** Already has the integration (shared earlier, not exported yet). */
+  /**
+   * hidden: its own sharing, in an exported page; restricted-inside: its own sharing, inside a
+   * hidden one; not-exported: inherits the connection, only created after the export.
+   */
+  reason: "hidden" | "restricted-inside" | "not-exported";
+  /** Has the integration in its own sharing already (shared earlier, not exported yet). */
   connected: boolean;
+  collectionId?: string;
 }
 
 export interface ConnectPlan {
@@ -118,40 +122,45 @@ export async function planConnections(opts: {
   const hiddenIds = new Map<string, string>(); // hidden id → exported page holding it
   for (const r of records) for (const c of contentOf(r)) if (!known.has(c)) hiddenIds.set(c, pageOfBlock.get(r.id) ?? r.id);
 
+  // Walk what the export lacks, one level per request, from the blocks found above. A page or
+  // database with its own sharing (restricted_permission) does not inherit the connection: it
+  // is a target. One without it inherits from its parent and was only created since the export.
   const targets: ConnectTarget[] = [];
-  const hidden = (await source.fetch([...hiddenIds.keys()].map((id) => ({ table: "block", id })))).filter(alive);
-  // Inside each hidden object: descendants whose sharing does not inherit from it.
-  const queue: Array<{ rec: NotionRecord; parent: string; reason: ConnectTarget["reason"] }> = [];
-  for (const rec of hidden) if (OBJECT_TYPES.has(String(rec.value.type))) queue.push({ rec, parent: hiddenIds.get(rec.id)!, reason: "hidden" });
   const visited = new Set<string>();
-  while (queue.length) {
-    const { rec, parent, reason } = queue.shift()!;
-    if (visited.has(rec.id)) continue;
-    visited.add(rec.id);
-    if (OBJECT_TYPES.has(String(rec.value.type)) && (reason === "hidden" || isRestricted(rec))) {
-      targets.push({
-        id: rec.id,
-        type: String(rec.value.type),
-        title: await titleOf(source, rec),
-        spaceId: typeof rec.value.space_id === "string" ? rec.value.space_id : undefined,
-        exportedParent: parent,
-        reason,
-        connected: hasBot(rec, botId),
-      });
+  let level = (await source.fetch([...hiddenIds.keys()].map((id) => ({ table: "block", id })))).filter(alive).map((rec) => ({ rec, parent: hiddenIds.get(rec.id)!, top: true }));
+  while (level.length) {
+    const next: Array<{ id: string; parent: string }> = [];
+    for (const { rec, parent, top } of level) {
+      if (visited.has(rec.id)) continue;
+      visited.add(rec.id);
+      if (OBJECT_TYPES.has(String(rec.value.type))) {
+        const own = isRestricted(rec);
+        if (own || top) {
+          targets.push({
+            id: rec.id,
+            type: String(rec.value.type),
+            title: titleText((rec.value.properties as { title?: unknown } | undefined)?.title),
+            spaceId: typeof rec.value.space_id === "string" ? rec.value.space_id : undefined,
+            exportedParent: parent,
+            reason: !own ? "not-exported" : top ? "hidden" : "restricted-inside",
+            connected: hasBot(rec, botId),
+            collectionId: typeof rec.value.collection_id === "string" ? rec.value.collection_id : undefined,
+          });
+        }
+      }
+      for (const c of contentOf(rec)) if (!visited.has(c)) next.push({ id: c, parent });
     }
-    const children = (await source.fetch(contentOf(rec).filter((c) => !visited.has(c)).map((id) => ({ table: "block", id })))).filter(alive);
-    for (const c of children) queue.push({ rec: c, parent, reason: "restricted-inside" });
+    const parentOf = new Map(next.map((n) => [n.id, n.parent]));
+    level = (await source.fetch([...parentOf.keys()].map((id) => ({ table: "block", id })))).filter(alive).map((rec) => ({ rec, parent: parentOf.get(rec.id)!, top: false }));
+  }
+  // Databases are named by their collection: read those in one go.
+  const untitled = targets.filter((t) => !t.title && t.collectionId);
+  const names = new Map((await source.fetch(untitled.map((t) => ({ table: "collection" as const, id: t.collectionId! })))).map((c) => [c.id, titleText(c.value.name)]));
+  for (const t of targets) {
+    t.title ||= (t.collectionId && names.get(normalizeNotionId(t.collectionId))) || "Untitled";
+    delete t.collectionId;
   }
   return { botId, role, targets };
-}
-
-async function titleOf(source: RecordSource, rec: NotionRecord): Promise<string> {
-  const own = titleText((rec.value.properties as { title?: unknown } | undefined)?.title);
-  if (own) return own;
-  const collectionId = rec.value.collection_id;
-  if (typeof collectionId !== "string") return "Untitled";
-  const [c] = await source.fetch([{ table: "collection", id: collectionId }]);
-  return titleText(c?.value.name) || "Untitled";
 }
 
 /**
