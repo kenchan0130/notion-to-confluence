@@ -7,6 +7,8 @@ import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
+import { clearRefreshIds, readRefreshIds, writeRefreshIds } from "./notion/update.js";
+import { connectTransaction, hasBot, planConnections } from "./sharing/connect.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
 import writeFileAtomic from "write-file-atomic";
@@ -144,7 +146,8 @@ program
   .description("export Notion to local files (out/notion), downloading attachments")
   .option("--resume", "skip pages and databases already exported")
   .option("--update", "export again only what changed in Notion since the last export; gone objects are moved to notion/removed/")
-  .action(async (o: { resume?: boolean; update?: boolean }) => {
+  .option("--refresh <ids...>", "with --update: also read these pages again although unchanged (adds to notion/refresh.json, which `connect` fills)")
+  .action(async (o: { resume?: boolean; update?: boolean; refresh?: string[] }) => {
     const config = await cfg();
     if (!config.notion.rootIds.length) throw new Error("notion.rootIds is empty: run `n2c roots --write` to fill it from what is shared with the integration");
     // Shared with file downloads, so that they wait for the network with the API requests.
@@ -156,7 +159,13 @@ program
       networkGate,
       log,
     });
-    await new NotionExporter(notion, { networkGate, outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, log }).run(config.notion.rootIds);
+    if (o.refresh?.length && !o.update) throw new Error("--refresh needs --update");
+    const paths = exportPaths(config.outDir);
+    const refreshIds = o.update ? [...(await readRefreshIds(paths)), ...(o.refresh ?? []).map(normalizeNotionId)] : [];
+    if (refreshIds.length) log(`update: reading ${refreshIds.length} pages again (notion/refresh.json, --refresh)`);
+    await new NotionExporter(notion, { networkGate, outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, refreshIds, log }).run(config.notion.rootIds);
+    // Kept when something failed, so the next --update reads them again.
+    if (refreshIds.length && !process.exitCode) await clearRefreshIds(paths);
     log("export done");
   });
 
@@ -429,6 +438,51 @@ program
       if (r.unresolved.length) process.exitCode = 1;
     } finally {
       await close();
+    }
+  });
+
+program
+  .command("connect")
+  .description("find pages and databases under the roots that the integration cannot see, and add it to them (asks you to log in to Notion in a browser)")
+  .option("--apply", "add the integration to the listed pages and databases (without it, only lists them)")
+  .option("--bot <id>", "the integration's bot id, when the roots are shared with several")
+  .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
+  .action(async (o: { apply?: boolean; bot?: string; storeSession?: boolean }) => {
+    const config = await cfg();
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
+    const s = await openNotionSession({
+      browser: browserOptions(config),
+      origin: config.sharing.notionOrigin,
+      store: o.storeSession === false ? undefined : credentialStore(),
+      log,
+    });
+    try {
+      const plan = await planConnections({ store, source: s.source, rootIds: config.notion.rootIds, botId: o.bot, log });
+      const rows = plan.targets.map((t) => ({ ...t, status: t.connected ? "already connected" : o.apply ? "pending" : "would connect" }));
+      for (const t of plan.targets) {
+        if (t.connected || !o.apply) continue;
+        const row = rows.find((r) => r.id === t.id)!;
+        try {
+          if (!t.spaceId) throw new Error("the record has no space id");
+          await s.source.saveTransactions(connectTransaction({ id: t.id, spaceId: t.spaceId }, plan.botId, plan.role, () => crypto.randomUUID()));
+          const [after] = await s.source.fetch([{ table: "block", id: t.id }]);
+          row.status = hasBot(after, plan.botId) ? "connected" : "failed: the integration is not on the page after the request";
+        } catch (e) {
+          row.status = `failed: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`;
+        }
+        if (row.status.startsWith("failed")) process.exitCode = 1;
+      }
+      await mkdir(config.outDir, { recursive: true });
+      await writeFile(join(config.outDir, "connect-report.json"), JSON.stringify({ botId: plan.botId, targets: rows }, null, 2));
+      for (const r of rows) log(`  ${r.status}: ${r.type} "${r.title}" (${r.id}) under ${r.exportedParent}${r.reason === "restricted-inside" ? ", own sharing inside another hidden page" : ""}`);
+      // Their parents' stored bodies do not list them: the next export --update reads those again.
+      const shared = rows.filter((r) => r.status === "connected" || r.status === "already connected");
+      if (shared.length) await writeRefreshIds(exportPaths(config.outDir), shared.map((r) => r.exportedParent));
+      if (!rows.length) log("connect: the integration sees every page and database under the roots");
+      else if (!o.apply) log(`connect: ${rows.length} found (details in ${join(config.outDir, "connect-report.json")}); run with --apply to add the integration to them`);
+      else log(`connect: done; run \`export --update\` (it reads their parents again) and then \`import\``);
+    } finally {
+      await s.close();
     }
   });
 

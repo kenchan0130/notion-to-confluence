@@ -124,6 +124,27 @@ describe("export --update", () => {
     expect(logs.at(-1)).toContain("1 added, 1 changed, 3 unchanged, 1 removed");
   });
 
+  it("reads a page again for refreshIds although unchanged, finding a page shared later", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    await new NotionExporter(fakeNotion(w, []), { outDir }).run([P]);
+    // A page under P becomes visible to the integration: P's edit time does not move.
+    const N = id(8);
+    w.pages.set(N, { lastEdited: OLD, parent: { type: "page_id", page_id: P } });
+    w.blocks.set(P, [...w.blocks.get(P)!, { object: "block", id: N, type: "child_page", has_children: false, child_page: { title: "N" } }]);
+
+    const plain: string[] = [];
+    await new NotionExporter(fakeNotion(w, plain), { outDir, update: true }).run([P]);
+    expect(plain).toEqual([]); // P is unchanged, so N stays unseen
+
+    const fetched: string[] = [];
+    await new NotionExporter(fakeNotion(w, fetched), { outDir, update: true, refreshIds: [P] }).run([P]);
+    expect(fetched.sort()).toEqual([P, N].sort());
+    const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
+    expect(report.added).toEqual([N]);
+    expect(report.changed).toEqual([P]);
+  });
+
   it("keeps exported rows under the row cap when a new row comes first", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
     const w = world();

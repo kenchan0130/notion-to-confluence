@@ -1,5 +1,5 @@
 import writeFileAtomic from "write-file-atomic";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExportPaths } from "./exporter.js";
 import type { ExportedBlock, ExportedDatabase, ExportedPage } from "./model.js";
@@ -106,4 +106,25 @@ async function safeReaddir(dir: string): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * Pages that the next `export --update` reads again although unchanged (`notion/refresh.json`):
+ * `n2c connect` adds the parents of what it shared, whose stored bodies do not list it yet.
+ */
+export async function readRefreshIds(paths: ExportPaths): Promise<string[]> {
+  const raw = await readFile(join(paths.root, "refresh.json"), "utf8").catch(() => undefined);
+  if (!raw) return [];
+  const ids = (JSON.parse(raw) as { ids?: unknown }).ids;
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+}
+
+export async function writeRefreshIds(paths: ExportPaths, ids: Iterable<string>): Promise<void> {
+  await mkdir(paths.root, { recursive: true });
+  const all = [...new Set([...(await readRefreshIds(paths)), ...ids])].sort();
+  await writeFileAtomic(join(paths.root, "refresh.json"), JSON.stringify({ ids: all }, null, 2));
+}
+
+export async function clearRefreshIds(paths: ExportPaths): Promise<void> {
+  await rm(join(paths.root, "refresh.json"), { force: true });
 }

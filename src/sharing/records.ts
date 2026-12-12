@@ -105,6 +105,14 @@ export class BrowserRecordSource implements RecordSource {
     return r.json;
   }
 
+  /**
+   * Sends a transaction the way the web app does (`n2c connect`), as the logged-in user.
+   * The endpoint and body were recorded from the app (2026-12-12).
+   */
+  async saveTransactions(body: unknown): Promise<void> {
+    await this.post("/api/v3/saveTransactionsFanout", body);
+  }
+
   async fetch(pointers: RecordPointer[]): Promise<NotionRecord[]> {
     const out: NotionRecord[] = [];
     for (let i = 0; i < pointers.length; i += CHUNK) {
