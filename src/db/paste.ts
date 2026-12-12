@@ -50,10 +50,13 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
     }
     // CSV columns are pasted only to repair rows that already exist (see Migrator.phaseA): as
     // plain text, the same text the CSV import gets. Text and date verified 2026-12-08.
+    // Line breaks become <br>: in a plain text node HTML treats them as spaces, and the grid
+    // stored them so (seen 2026-12-12). The <br> is an element, never text, so it cannot show up
+    // as the characters "<br>". The grid keeps it as a line break (verified 2026-12-12).
     case "text":
+      return textWithBreaks(csvText(v));
     case "date":
     // TODO(verify): number, checkbox and hyperlink paste formats; plain text like the CSV assumed.
-    // TODO(verify): line breaks in text cells (a plain text node may collapse them).
     case "number":
     case "checkbox":
     case "hyperlink": {
@@ -63,14 +66,27 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
   }
 }
 
+/** Text as hast nodes, each line break a <br> element. */
+function textWithBreaks(text: string): ElementContent[] {
+  const out: ElementContent[] = [];
+  text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .forEach((line, i) => {
+      if (i) out.push(h("br"));
+      if (line) out.push({ type: "text", value: line });
+    });
+  return out;
+}
+
 /** rows × columns of cell content → clipboard `text/html`. */
 export function pasteTable(rows: ElementContent[][][]): string {
   const table = h("table", [h("tbody", rows.map((r) => h("tr", r.map((cell) => h("td", cell)))))]);
   return toHtml(table, {
     characterReferences: { useNamedReferences: true },
-    // The grid's own clipboard writes <ri:user .../> self-closed; cells never
-    // hold HTML void elements (br, img, ...), so this list can be just ri:user.
-    voids: ["ri:user"],
+    // The grid's own clipboard writes <ri:user .../> self-closed. The only HTML void element
+    // in a cell is the <br> of a line break in text.
+    voids: ["ri:user", "br"],
     closeSelfClosing: true,
     tightSelfClosing: true,
   });
