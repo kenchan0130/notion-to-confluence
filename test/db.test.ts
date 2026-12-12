@@ -195,6 +195,9 @@ describe("paste html", () => {
     expect(html(pasteCell({ kind: "text", value: "a <b> & c" }, u))).toBe("a &lt;b> &amp; c");
     expect(html(pasteCell({ kind: "text", value: "" }, u))).toBe("");
     expect(html(pasteCell({ kind: "text", value: "a <b>\nc\r\n\nd" }, u))).toBe("a &lt;b><br/>c<br/><br/>d");
+    expect(html(pasteCell({ kind: "text", value: "a\rb" }, u))).toBe("a<br/>b");
+    expect(html(pasteCell({ kind: "text", value: "\na\n" }, u))).toBe("<br/>a<br/>");
+    expect(html(pasteCell({ kind: "text", value: "\n" }, u))).toBe("<br/>");
     expect(html(pasteCell({ kind: "date", value: "2026-02-13" }, u))).toBe("2026-02-13");
     expect(html(pasteCell({ kind: "date", value: null }, u))).toBe("");
     expect(html(pasteCell({ kind: "number", value: 1.5 }, u))).toBe("1.5");
@@ -213,6 +216,8 @@ describe("verification", () => {
       expectedKey({ kind: "select", value: ["a", "b"] }),
     );
     expect(actualKey({ type: "date", value: null }, "date")).toBe("");
+    // Line breaks pasted as <br> come back as \n, whatever the export used.
+    expect(actualKey({ type: "text", plain: "a\nb" }, "text")).toBe(expectedKey({ kind: "text", value: "a\rb" }));
     expect(actualKey(undefined, "checkbox")).toBe("false");
   });
 

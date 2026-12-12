@@ -37,7 +37,7 @@ export interface Mismatch {
   actual: string;
 }
 
-const norm = (s: string | null | undefined) => (s ?? "").replace(/\r\n/g, "\n").trim();
+const norm = (s: string | null | undefined) => (s ?? "").replace(/\r\n?/g, "\n").trim();
 const sorted = (xs: string[]) => [...xs].sort().join("|");
 
 /** Canonical string for an expected value. */
