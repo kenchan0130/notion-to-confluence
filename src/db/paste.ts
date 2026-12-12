@@ -52,7 +52,7 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
     // plain text, the same text the CSV import gets. Text and date verified 2026-12-08.
     // Line breaks become <br>: in a plain text node HTML treats them as spaces, and the grid
     // stored them so (seen 2026-12-12). The <br> is an element, never text, so it cannot show up
-    // as the characters "<br>". TODO(verify): that the grid keeps it as a line break.
+    // as the characters "<br>". The grid keeps it as a line break (verified 2026-12-12).
     case "text": {
       const lines = csvText(v).replace(/\r\n?/g, "\n").split("\n");
       if (lines.length === 1) return lines[0] ? [{ type: "text", value: lines[0] }] : [];
