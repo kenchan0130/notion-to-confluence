@@ -587,7 +587,8 @@ export class Importer {
     if (m?.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
     if (m?.kind === "database") return this.resolveDatabaseUrl(id!);
     if (m) return { url: client.pageUrl(m.confluenceId) };
-    return this.resolveInOtherSpaces(view?.sourceId ?? notionId);
+    // A view's source outside this export is dropped from `sourceId`; another space may have it.
+    return this.resolveInOtherSpaces(view ? (this.d.store.linkedViewSource(notionId) ?? notionId) : notionId);
   }
 
   /** A page or database another space migrated (`linkStates`); same site. */
@@ -612,7 +613,13 @@ export class Importer {
   private resolveDatabaseEmbed(notionId: string): { url: string; isInline: boolean; title?: string } | undefined {
     const { state, client } = this.d;
     const target = this.d.store.databaseTarget(notionId);
-    if (target.id === undefined) return undefined;
+    if (target.id === undefined) {
+      // A linked view of a database outside this export, which another space may have migrated.
+      const source = target.linkedView ? this.d.store.linkedViewSource(notionId) : undefined;
+      const other = source ? this.otherSpacesObject(source) : undefined;
+      const view = this.d.store.linkedViews.get(normalizeNotionId(notionId))?.view;
+      return other?.kind === "database" && other.webui ? { url: `${client.baseUrl}/wiki${other.webui}`, isInline: view?.isInline ?? false } : undefined;
+    }
     const id = target.id;
     const m = state.get(id);
     if (!m) {

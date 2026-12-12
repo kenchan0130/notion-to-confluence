@@ -6,7 +6,9 @@ import { ConfigSchema } from "../src/config.js";
 import { ExportStore } from "../src/export-store.js";
 import { Importer, bodyHash, linksKey } from "../src/importer.js";
 import type { ExportedPage } from "../src/notion/model.js";
+import { buildPlan } from "../src/plan.js";
 import { MigrationState } from "../src/state.js";
+import { UserDirectory } from "../src/users.js";
 import { p, rt } from "./fixtures.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -90,5 +92,52 @@ describe("page bodies written again for their links", () => {
     expect(await linked.toWrite()).toBe(1);
     linked.state.update(A, { linksResolved: linksKey(new Map([[X, "https://example.atlassian.net/wiki/spaces/OTHER/pages/30"]])) });
     expect(await linked.toWrite()).toBe(0);
+  });
+});
+
+describe("linked views of a database another space migrated", () => {
+  const V = id(4); // a linked view in page A
+  const F = id(5); // its source database, migrated by another space
+  const view = { kind: "database", id: V, url: `https://www.example.com/${V}`, title: "View", parent: { type: "page_id", id: A }, isInline: true, createdTime: "", lastEditedTime: "", dataSources: [], linkedView: { sourceDatabaseId: F } };
+
+  const setup = async (withOther: boolean) => {
+    const dir = await mkdtemp(join(tmpdir(), "n2c-views-"));
+    const a = page(A, "A", [{ id: V, type: "child_database", has_children: false, child_database: { title: "" } } as never]);
+    const store = new ExportStore();
+    store.addPage(a);
+    store.addDatabase(view as never);
+    store.resolveLinkedViews();
+    const state = await MigrationState.load(join(dir, "state.json"));
+    const other = await MigrationState.load(join(dir, "other.json"));
+    other.set(F, { kind: "database", confluenceId: "50", webui: "/spaces/OTHER/database/50" });
+    return { dir, store, state, linkedStates: withOther ? [other] : [] };
+  };
+
+  it("embeds the other space's database and counts the view as resolved in plan", async () => {
+    const { dir, store, state, linkedStates } = await setup(true);
+    try {
+      const config = ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } });
+      const plan = buildPlan(store, state, UserDirectory.fromSources([], undefined, {}), config, linkedStates);
+      expect(plan.counts.linkedViewsWithoutSource).toBe(0);
+      expect(plan.warnings.filter((w) => w.kind === "unresolved-link")).toEqual([]);
+      const imp = new Importer({ config, store, state, client: { baseUrl: "https://example.atlassian.net" }, spaces: { spaceIdFor: () => "1" }, linkedStates, log: () => {} } as never);
+      const embed = (imp as unknown as { resolveDatabaseEmbed(id: string): unknown }).resolveDatabaseEmbed(V);
+      expect(embed).toEqual({ url: "https://example.atlassian.net/wiki/spaces/OTHER/database/50", isInline: true });
+      const link = (imp as unknown as { resolvePageUrl(id: string): unknown }).resolvePageUrl(V);
+      expect(link).toEqual({ url: "https://example.atlassian.net/wiki/spaces/OTHER/database/50" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still warns when no space migrated the source", async () => {
+    const { dir, store, state, linkedStates } = await setup(false);
+    try {
+      const plan = buildPlan(store, state, UserDirectory.fromSources([], undefined, {}), ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }), linkedStates);
+      expect(plan.counts.linkedViewsWithoutSource).toBe(1);
+      expect(plan.warnings.filter((w) => w.kind === "unresolved-link")).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -169,6 +169,15 @@ export class ExportStore {
   }
 
   /**
+   * The database a linked view shows, as the export recorded it, also when that database is not
+   * in this export (another space may have migrated it). `undefined` for anything else.
+   */
+  linkedViewSource(id: string): string | undefined {
+    const source = this.linkedViews.get(normalizeNotionId(id))?.view.linkedView?.sourceDatabaseId;
+    return source ? normalizeNotionId(source) : undefined;
+  }
+
+  /**
    * Notion URLs of a linked view and of the database it shows (when known), for notes in pages.
    * `sourceExported`: that database is in the export, so it is being migrated.
    */

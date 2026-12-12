@@ -1,4 +1,5 @@
 import { convertPage } from "./convert/blocks.js";
+import { normalizeNotionId } from "./notion/ids.js";
 import { rowPropertiesPrefix } from "./convert/properties.js";
 import { createContext, type ConvertWarning } from "./convert/context.js";
 import type { ExportStore } from "./export-store.js";
@@ -31,8 +32,14 @@ export interface PlanReport {
 }
 
 /** Offline dry-run: converts every page with all links treated as resolvable and reports problems. */
-export function buildPlan(store: ExportStore, state: MigrationState, users: UserDirectory, config: Config): PlanReport {
+export function buildPlan(store: ExportStore, state: MigrationState, users: UserDirectory, config: Config, linkedStates: MigrationState[] = []): PlanReport {
   const warnings: ConvertWarning[] = [];
+  // Objects another space migrated (`linkStates`): links to them resolve at import.
+  const elsewhere = (id: string | undefined) => (id ? linkedStates.map((s) => s.get(normalizeNotionId(id))).find(Boolean) : undefined);
+  const viewElsewhere = (id: string) => {
+    const m = elsewhere(store.linkedViewSource(id));
+    return m?.kind === "database" && m.webui ? m : undefined;
+  };
   const referencedUsers = new Set<string>();
   for (const page of store.pages.values()) {
     referencedUsers.add(page.createdBy);
@@ -48,11 +55,16 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
         if (store.has(id)) return { url: `planned:${id}` };
         // A link to a linked view goes to the database it shows.
         const target = store.databaseTarget(id);
-        return target.id ? { url: `planned:${target.id}` } : undefined;
+        if (target.id) return { url: `planned:${target.id}` };
+        const other = store.linkedViews.has(normalizeNotionId(id)) ? viewElsewhere(id) : elsewhere(id);
+        return other ? { url: `planned:elsewhere:${id}` } : undefined;
       },
       resolveDatabase: (id) => {
         const target = store.databaseTarget(id);
-        if (target.id === undefined) return undefined;
+        if (target.id === undefined) {
+          const view = store.linkedViews.get(normalizeNotionId(id))?.view;
+          return view && viewElsewhere(id) ? { url: `planned:elsewhere:${id}`, isInline: view.isInline } : undefined;
+        }
         return { url: `planned:${target.id}`, isInline: target.isInline, title: store.databases.get(target.id)?.title };
       },
       linkedView: (notionId) => store.linkedViewLinks(notionId),
@@ -101,7 +113,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
       databaseRows: rows,
       databases: store.databases.size,
       linkedViews: store.linkedViews.size,
-      linkedViewsWithoutSource: [...store.linkedViews.values()].filter((v) => !v.sourceId).length,
+      linkedViewsWithoutSource: [...store.linkedViews.values()].filter((v) => !v.sourceId && !viewElsewhere(v.view.id)).length,
       alreadyMigrated: state.entries().length,
     },
     unmappedUsers: [...referencedUsers]
