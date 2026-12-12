@@ -73,6 +73,10 @@ export interface MigratorDeps {
  */
 export class DatabaseMigrator {
   readonly reports = new Map<string, DbReport>();
+  /** Databases that already matched the export: not opened, and their check is the verify result. */
+  private readonly upToDate = new Set<string>();
+  /** Databases changed through the UI in this run: only they wait for the API to catch up in verify. */
+  private readonly touched = new Set<string>();
 
   constructor(private readonly d: MigratorDeps) {}
 
@@ -148,13 +152,20 @@ export class DatabaseMigrator {
 
   async run(jobs: DbJob[]): Promise<void> {
     const { log, concurrency } = this.d;
-    const a = await runPool(jobs, concurrency, (job) => this.phaseA(job));
+    // API reads only, so all at once. A database that fails the check takes the full path.
+    const current = new Set(
+      (await Promise.all(jobs.map(async (job) => ((await this.matchesExport(job).catch(() => false)) ? job : undefined)))).filter(
+        (j): j is DbJob => !!j,
+      ),
+    );
+    if (current.size) log(`databases: ${current.size} of ${jobs.length} already match the export; not opening them in the browser`);
+    const a = await runPool(jobs.filter((j) => !current.has(j)), concurrency, (job) => this.phaseA(job));
     for (const r of a) if (!r.ok) this.fail(r.item, r.error);
     const okJobs = a.filter((r) => r.ok).map((r) => r.item);
     const b = await runPool(okJobs, concurrency, (job) => this.phaseB(job));
     for (const r of b) if (!r.ok) this.fail(r.item, r.error);
     // Only databases that were written are compared; failed ones would just wait out the poll timeout.
-    const written = b.filter((r) => r.ok).map((r) => r.item);
+    const written = [...current, ...b.filter((r) => r.ok).map((r) => r.item)];
     if (written.length) log(`verifying ${written.length} databases through the API (it can lag the UI by a minute or two)…`);
     // Only API reads: all at once, so the waits for the API overlap.
     await Promise.all(
@@ -198,6 +209,39 @@ export class DatabaseMigrator {
     this.d.log(`database "${job.db.title}" failed: ${msg}`);
   }
 
+  /**
+   * Whether a database set up by an earlier run already holds every field, row and value of the
+   * export, read through the API. Then it needs no browser, and this check is its verify result.
+   * Extra entries and duplicates are reported but do not count: the browser path leaves them too.
+   */
+  async matchesExport(job: DbJob): Promise<boolean> {
+    const flags = this.d.state.get(job.db.id)?.db;
+    const { fields, warnings } = this.plan(job.db);
+    if (!flags?.fieldsDefined || !flags.pasteDone || (relationFields(fields).length && !flags.relationsDone)) return false;
+    const apiFields = await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
+    const types = new Set(apiFields.map((f) => `${f.name}:${f.type}`));
+    if (!fields.every((f) => types.has(`${f.name}:${f.kind}`))) return false;
+    const entries = await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId);
+    if (entries.some((e) => isBlankEntry(e) || isPlaceholderEntry(e, PLACEHOLDER))) return false;
+    const notes: ValueNote[] = [];
+    const expected = this.expected(job, fields, notes);
+    // Links to rows not yet in their database: phase B reports those.
+    if ([...expected.values()].some((cells) => [...cells.values()].some((v) => v.kind === "entryLink" && v.pending?.length))) return false;
+    const r = compareEntries({ fields, apiFields, entries, expected, entryIdOf: (rowId) => this.d.state.get(rowId)?.entryId });
+    if (r.mismatches.length || r.missingRows.length || r.missingFields.length) return false;
+    Object.assign(this.report(job), {
+      schemaWarnings: warnings,
+      valueNotes: notes,
+      mismatches: [],
+      missingRows: [],
+      missingFields: [],
+      extraEntries: r.extraEntries,
+      duplicates: r.duplicates,
+    });
+    this.upToDate.add(job.db.id);
+    return true;
+  }
+
   // ---------- phase A ----------
 
   async phaseA(job: DbJob) {
@@ -228,15 +272,18 @@ export class DatabaseMigrator {
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
       let appended = false;
+      let defined = false;
       if (!flags.fieldsDefined || !(await this.fieldsPresent(job, fields))) {
         appended = await this.defineFields(ui, job, fields);
+        defined = true;
         state.update(job.db.id, { db: { ...flags, fieldsDefined: true } });
         await state.save();
       }
       const imported = await this.importRows(ui, job, fields);
       ui = imported.ui;
+      // A fresh grid after changes to its fields or rows; otherwise the open one is current.
+      if (defined || imported.count || imported.removed) ui = await DatabaseUi.open(w.page, this.dbUrl(job));
       // Always driven by the API diff, so re-runs repair rows that are wrong or were added later.
-      ui = await DatabaseUi.open(w.page, this.dbUrl(job)); // fresh grid after imports
       await this.pasteColumns(ui, job, fields, pasteFields(fields));
       // CSV columns of existing rows (e.g. edited by hand after an earlier run) are repaired by
       // paste too. Skipped right after an import: the API lags new rows, so they would look wrong.
@@ -297,6 +344,7 @@ export class DatabaseMigrator {
           this.d.log(`  database "${job.db.title}": adding new field ${i + 1}/${added.length}: ${f.name} (${f.kind})`);
           const relationTargetTitle = f.kind === "entryLink" ? await this.relationTargetTitle(f) : undefined;
           await ui.addField(f, { relationTargetTitle });
+          this.touched.add(job.db.id);
         }
         // Paste and verify read fields through the API, which shows new fields late.
         if (added.length && !(await this.poll(`database "${job.db.title}"`, () => this.fieldsPresent(job, fields))))
@@ -312,6 +360,7 @@ export class DatabaseMigrator {
     }
     const say = (m: string) => this.d.log(`  database "${job.db.title}": ${m}`);
     say(`defining ${fields.length} fields`);
+    this.touched.add(job.db.id);
     await ui.resetDefaults(first.name);
     for (const [i, f] of rest.entries()) {
       say(`  field ${i + 2}/${fields.length}: ${f.name} (${f.kind})`);
@@ -349,7 +398,7 @@ export class DatabaseMigrator {
 
   /** Imports missing rows by CSV. Returns the UI to keep using (it may reopen the page). */
   /** Imports the rows that have no entry yet; returns the grid to go on with and how many were imported. */
-  async importRows(ui: DatabaseUi, job: DbJob, fields: FieldPlan[]): Promise<{ ui: DatabaseUi; count: number }> {
+  async importRows(ui: DatabaseUi, job: DbJob, fields: FieldPlan[]): Promise<{ ui: DatabaseUi; count: number; removed: number }> {
     const cols = csvFields(fields);
     const notes = this.report(job).valueNotes;
     // Rows imported by an earlier (possibly interrupted) run are found by Notion ID.
@@ -362,6 +411,7 @@ export class DatabaseMigrator {
     if (pending.length && !(await ui.hasNonBlankRow())) {
       this.d.log(`  database "${job.db.title}": adding a placeholder entry (needed by the CSV import)`);
       await ui.addEntryWithText(PLACEHOLDER);
+      this.touched.add(job.db.id);
     }
     // The CSV follows the grid's column order, with blanks under the columns filled by paste. So
     // it lands right whether the import maps columns by name or by position, also when fields
@@ -375,6 +425,7 @@ export class DatabaseMigrator {
       );
       this.d.log(`  database "${job.db.title}": importing rows ${imported + 1}-${imported + part.length} of ${pending.length} by CSV…`);
       await ui.importCsvAppend(csv);
+      this.touched.add(job.db.id);
       const want = new Set(part.map((r) => r.id));
       const ok = await this.poll(`database "${job.db.title}"`, async () => {
         index = await this.syncEntryIds(job, { fieldMayLag: true });
@@ -396,9 +447,10 @@ export class DatabaseMigrator {
     }
     if (blank.length) {
       await ui.deleteEntries(blank);
+      this.touched.add(job.db.id);
       this.d.log(`  database "${job.db.title}": removed ${blank.length} blank entries`);
     }
-    return { ui, count: imported };
+    return { ui, count: imported, removed: blank.length };
   }
 
   /**
@@ -419,29 +471,33 @@ export class DatabaseMigrator {
       if (i > 0 && p.at === placed[i - 1]!.at + 1) blocks.at(-1)!.push(p.c);
       else blocks.push([p.c]);
     });
-    for (const block of blocks) await this.pasteBlock(ui, job, all, block);
+    // Read once for all blocks: each block compares only its own columns, which the blocks
+    // pasted before it do not change.
+    const api = {
+      fields: await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId),
+      entries: await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId),
+    };
+    const expected = this.expected(job, all);
+    for (const block of blocks) await this.pasteBlock(ui, job, block, api, expected);
   }
 
-  private async pasteBlock(ui: DatabaseUi, job: DbJob, all: FieldPlan[], cols: FieldPlan[]) {
-    const apiFields = await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
-    const startFieldId = apiFields.find((f) => f.name === cols[0]!.name)?.id;
+  private async pasteBlock(
+    ui: DatabaseUi,
+    job: DbJob,
+    cols: FieldPlan[],
+    api: { fields: ApiField[]; entries: ApiEntry[] },
+    expected: Map<string, Map<string, CellValue>>,
+  ) {
+    const startFieldId = api.fields.find((f) => f.name === cols[0]!.name)?.id;
     if (!startFieldId) throw new Error(`field not found in the API: ${cols[0]!.name}`);
-    // The row search below only scrolls down; an earlier block may have left the grid scrolled.
-    await ui.scrollGrid(-1e7);
-
-    const expected = this.expected(job, all);
     const entryOf = (rowId: string) => this.d.state.get(rowId)?.entryId;
-    const diff = compareEntries({
-      fields: cols,
-      apiFields,
-      entries: await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId),
-      expected,
-      entryIdOf: entryOf,
-    });
+    const diff = compareEntries({ fields: cols, apiFields: api.fields, entries: api.entries, expected, entryIdOf: entryOf });
     if (diff.missingRows.length) throw new Error(`${diff.missingRows.length} rows have no entry yet; run again`);
     const rowByEntry = new Map(job.rows.map((r) => [entryOf(r.id), r.id] as const).filter((x): x is [string, string] => !!x[0]));
     const todo = new Set(diff.mismatches.map((m) => m.entryId));
     if (!todo.size) return;
+    // The row search below only scrolls down; an earlier block may have left the grid scrolled.
+    await ui.scrollGrid(-1e7);
     const total = todo.size;
     this.d.log(`  database "${job.db.title}": pasting ${cols.map((c) => c.name).join(", ")} into ${todo.size} rows`);
 
@@ -482,6 +538,7 @@ export class DatabaseMigrator {
         continue;
       }
       missed = 0; // counts misses in a row
+      this.touched.add(job.db.id);
       for (const r of run) todo.delete(r.entryId);
       this.d.log(`  database "${job.db.title}": pasted ${total - todo.size}/${total} rows`);
     }
@@ -503,20 +560,32 @@ export class DatabaseMigrator {
         return v?.kind === "entryLink" ? (v.pending ?? []) : [];
       }));
       if (pending.length) throw new Error(`${pending.length} related rows have no entry in their database yet (did that database fail?); run again after it is filled`);
-      this.d.log(`  database "${job.db.title}": linking ${rel.length} relation fields`);
-      const w = await backend.openWorker();
-      try {
-        const ui = await DatabaseUi.open(w.page, this.dbUrl(job));
-        // A field made by an interrupted run may lack its source database; a paste then does nothing.
-        for (const f of rel) {
-          if (await ui.ensureEntryLinkSource(f.name, await this.relationTargetTitle(f))) {
-            this.d.log(`  database "${job.db.title}": set the linked database of "${f.name}"`);
+      // Nothing to paste per the API: skip the browser. A field missing its source database
+      // cannot hold the links, so it shows up here as a mismatch and still goes the long way.
+      const diff = compareEntries({
+        fields: rel,
+        apiFields: await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId),
+        entries: await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId),
+        expected,
+        entryIdOf: (rowId) => state.get(rowId)?.entryId,
+      });
+      if (diff.mismatches.length || diff.missingRows.length || diff.missingFields.length) {
+        this.d.log(`  database "${job.db.title}": linking ${rel.length} relation fields`);
+        const w = await backend.openWorker();
+        try {
+          const ui = await DatabaseUi.open(w.page, this.dbUrl(job));
+          // A field made by an interrupted run may lack its source database; a paste then does nothing.
+          for (const f of rel) {
+            if (await ui.ensureEntryLinkSource(f.name, await this.relationTargetTitle(f))) {
+              this.touched.add(job.db.id);
+              this.d.log(`  database "${job.db.title}": set the linked database of "${f.name}"`);
+            }
           }
+          await this.pasteColumns(ui, job, fields, rel);
+        } finally {
+          await DatabaseUi.settle(w.page).catch(() => undefined);
+          await w.close();
         }
-        await this.pasteColumns(ui, job, fields, rel);
-      } finally {
-        await DatabaseUi.settle(w.page).catch(() => undefined);
-        await w.close();
       }
     }
     state.update(job.db.id, { db: { ...state.get(job.db.id)!.db, relationsDone: true } });
@@ -526,11 +595,12 @@ export class DatabaseMigrator {
   // ---------- phase C ----------
 
   async verify(job: DbJob) {
+    if (this.upToDate.has(job.db.id)) return; // checked before phase A; nothing written since
     const { fields } = this.plan(job.db);
     const rep = this.report(job);
     const expected = this.expected(job, fields, rep.valueNotes);
     let result!: ReturnType<typeof compareEntries>;
-    await this.poll(`database "${job.db.title}"`, async () => {
+    const check = async () => {
       const apiFields = await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
       const entries = await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId);
       result = compareEntries({
@@ -541,7 +611,10 @@ export class DatabaseMigrator {
         entryIdOf: (rowId) => this.d.state.get(rowId)?.entryId,
       });
       return result.mismatches.length === 0 && result.missingRows.length === 0;
-    });
+    };
+    // Only UI writes lag in the API: a database left as it was is read once, not polled for minutes.
+    if (this.touched.has(job.db.id)) await this.poll(`database "${job.db.title}"`, check);
+    else await check();
     rep.mismatches = result.mismatches;
     rep.missingRows = result.missingRows;
     rep.missingFields = result.missingFields;
