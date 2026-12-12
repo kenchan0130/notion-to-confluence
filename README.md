@@ -282,7 +282,7 @@ After the first migration, `export --update` re-reads only what changed in Notio
 - New pages, databases and rows are added. Databases are always re-read for their row lists.
 - Objects that are gone (deleted, archived, moved out of the roots, or no longer shared with the integration) are listed in `out/notion/update-report.json` and their files moved to `out/notion/removed/`. Nothing is deleted in Confluence: review the report and remove or archive those pages by hand.
 - `import` then rewrites the bodies whose Notion edit time changed (renaming pages renamed in Notion; database titles are not renamed), adds the new objects and rows, and repairs changed database values.
-- `import` also rewrites a body when one of its links or mentions now goes somewhere else, for example to a page migrated since (added to `rootIds`, or one that failed before). Links to Notion pages are recognized on `www.notion.so`, `app.notion.com`, `www.notion.com` and `*.notion.site`, and as `/<id>` paths. A state file written before n2c recorded where links went has no record of it: the first `import` with such a state rewrites, once, every body with a link to a migrated page or database (a child page counts).
+- `import` also rewrites a body when one of its links or mentions now goes somewhere else, for example to a page migrated since (added to `rootIds`, one that failed before, or one in another space listed in `linkStates`). Links to Notion pages are recognized on `www.notion.so`, `app.notion.com`, `www.notion.com` and `*.notion.site`, and as `/<id>` paths. A state file written before n2c recorded where links went has no record of it: the first `import` with such a state rewrites, once, every body with a link to a migrated page or database (a child page counts).
 
 Main `import` options:
 
@@ -407,6 +407,7 @@ Main keys:
 | `sharing.*` | `n2c sharing-report`: `notionOrigin` (the page opened for the login, default `https://app.notion.com`; requests then go to whichever Notion host the window is on) and `principalMap` (Notion group/teamspace id or name, or `workspace` → Confluence group id). |
 | `network.maxWaitMinutes` | When Notion or Confluence cannot be reached, requests pause and wait up to this long (default 30) for it to answer again before they fail. |
 | `databaseSplits` | Notion databases migrated as several Confluence databases, because one would exceed what the API can read (see [Splitting a large database](#splitting-a-large-database-databasesplits)). |
+| `linkStates` | State files of other spaces migrated with n2c (paths relative to the config), for links between them. A link or mention to a page that another space migrated resolves to that Confluence page (a database there, when its state has the web link); `import` reads them once, when it starts, and never writes them. Add them once the other spaces are imported, then run `import` again: it rewrites only the bodies whose links now go somewhere new (see `export --update`). Same Confluence site only. |
 | `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id (for pages and databases alike). The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
 
 ## Throughput

@@ -39,6 +39,8 @@ export interface ImportDeps {
    * lazily because it needs a browser session; undefined => skip with a warning.
    */
   fillDatabases?: (jobs: DbJob[]) => Promise<void>;
+  /** State of other spaces (`linkStates`): links to their pages resolve there. Read only. */
+  linkedStates?: MigrationState[];
   log: (msg: string) => void;
 }
 
@@ -584,7 +586,26 @@ export class Importer {
     const m = id ? state.get(id) : undefined;
     if (m?.webui) return { url: `${client.baseUrl}/wiki${m.webui}` };
     if (m?.kind === "database") return this.resolveDatabaseUrl(id!);
-    return m ? { url: client.pageUrl(m.confluenceId) } : undefined;
+    if (m) return { url: client.pageUrl(m.confluenceId) };
+    return this.resolveInOtherSpaces(view?.sourceId ?? notionId);
+  }
+
+  /** A page or database another space migrated (`linkStates`); same site. */
+  private resolveInOtherSpaces(notionId: string): { url: string } | undefined {
+    const m = this.otherSpacesObject(notionId);
+    if (!m) return undefined;
+    if (m.webui) return { url: `${this.d.client.baseUrl}/wiki${m.webui}` };
+    // A database URL needs its space key, which only the webui link gives.
+    return m.kind === "database" ? undefined : { url: this.d.client.pageUrl(m.confluenceId) };
+  }
+
+  private otherSpacesObject(notionId: string) {
+    const id = normalizeNotionId(notionId);
+    for (const other of this.d.linkedStates ?? []) {
+      const m = other.get(id);
+      if (m) return m;
+    }
+    return undefined;
   }
 
   /** A migrated database to embed; a linked view resolves to the database it shows. */
@@ -594,7 +615,12 @@ export class Importer {
     if (target.id === undefined) return undefined;
     const id = target.id;
     const m = state.get(id);
-    if (!m || m.kind !== "database") return undefined;
+    if (!m) {
+      // A linked view of a database that another space migrated (`linkStates`).
+      const other = this.otherSpacesObject(id);
+      return other?.kind === "database" && other.webui ? { url: `${client.baseUrl}/wiki${other.webui}`, isInline: target.isInline } : undefined;
+    }
+    if (m.kind !== "database") return undefined;
     const db = this.d.store.databases.get(id);
     const url = m.webui ? `${client.baseUrl}/wiki${m.webui}` : this.resolveDatabaseUrl(id)?.url;
     if (!url) return undefined;

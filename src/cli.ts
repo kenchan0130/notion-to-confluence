@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
 import pLimit from "p-limit";
 import { dirname, join, resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
@@ -104,6 +105,20 @@ function positiveInt(v: string): number {
 }
 
 const resolvedUsersPath = (config: Config) => join(config.outDir, "atlassian-users.json");
+
+/** The state files of other spaces named in `linkStates` (read only; each must exist). */
+async function loadLinkStates(config: Config): Promise<MigrationState[]> {
+  const out: MigrationState[] = [];
+  for (const p of config.linkStates) {
+    if (!existsSync(p)) throw new Error(`linkStates: ${p} does not exist`);
+    // Real paths, so a symlink or another spelling of this space's own file is caught too.
+    if (existsSync(config.statePath) && realpathSync(p) === realpathSync(config.statePath))
+      throw new Error(`linkStates lists this space's own state file (${p})`);
+    out.push(await MigrationState.load(p));
+  }
+  if (out.length) log(`links: also resolving to ${out.length} other spaces (linkStates)`);
+  return out;
+}
 
 async function loadUsers(config: Config) {
   return UserDirectory.load(join(exportPaths(config.outDir).root, "users.json"), config.userMapPath, resolvedUsersPath(config));
@@ -238,6 +253,7 @@ program
     if (stale) throw new Error(stale);
     const client = await confluenceClient(config);
     const state = await MigrationState.load(config.statePath);
+    const linkedStates = await loadLinkStates(config);
     const spaces = new SpaceRouter(config, store);
     await spaces.resolve(client);
     const defaultSpaceKey = spaces.keyOf(config.confluence.spaceId)!;
@@ -308,6 +324,7 @@ program
       databases: new PublicApiDatabaseWriter(client),
       spaces,
       fillDatabases,
+      linkedStates,
       log,
     });
     await importer.run(o);
