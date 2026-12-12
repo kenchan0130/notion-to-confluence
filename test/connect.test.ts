@@ -92,7 +92,9 @@ describe("connect", () => {
     expect(integrationOf([root([bot(BOT)])])).toEqual({ botId: BOT, role: ROLE });
     expect(() => integrationOf([root([bot(BOT), bot(OTHER_BOT)])])).toThrow(/--bot/);
     expect(() => integrationOf([root([bot(BOT)])], OTHER_BOT)).toThrow(/not shared with every root/);
-    expect(() => integrationOf([root([])])).toThrow(/no integration/);
+    expect(() => integrationOf([root([])])).toThrow(/no root is shared/);
+    // A root that inherits the connection (a row of a shared database) has no bot of its own.
+    expect(integrationOf([root([bot(BOT), bot(OTHER_BOT)]), root([bot(BOT)]), root([])])).toEqual({ botId: BOT, role: ROLE });
   });
 
   it("builds the transaction the web app sends", () => {
