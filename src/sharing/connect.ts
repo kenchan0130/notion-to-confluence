@@ -60,21 +60,25 @@ function titleText(t: unknown): string {
 }
 
 /**
- * The integration to add, taken from the roots: the bot every root is shared with, and the role
- * it has there. `botId` picks one when the roots carry several.
+ * The integration to add, taken from the roots: the bot every root shared directly is shared
+ * with, and the role it has there. A root that inherits the connection (a row of a shared
+ * database, a page under a shared one) has no bot of its own and is left out. `botId` picks one
+ * when the roots carry several.
  */
 export function integrationOf(roots: NotionRecord[], botId?: string): { botId: string; role: unknown } {
-  const perRoot = roots.map((r) => permissionsOf(r).filter((p) => p.type === "bot_permission" && p.bot_id));
+  const perRoot = roots.map((r) => permissionsOf(r).filter((p) => p.type === "bot_permission" && p.bot_id)).filter((ps) => ps.length);
   const ids = perRoot.map((ps) => new Set(ps.map((p) => normalizeNotionId(p.bot_id!))));
   const common = ids.length ? [...ids[0]!].filter((id) => ids.every((s) => s.has(id))) : [];
   const want = botId ? normalizeNotionId(botId) : undefined;
   const chosen = want ? common.find((id) => id === want) : common.length === 1 ? common[0] : undefined;
   if (!chosen) {
-    if (want) throw new Error(`the integration ${want} is not shared with every root (shared with all: ${common.join(", ") || "none"})`);
+    if (want) throw new Error(`the integration ${want} is not shared with every root shared directly (shared with all: ${common.join(", ") || "none"})`);
     throw new Error(
       common.length
         ? `the roots are shared with several integrations (${common.join(", ")}): choose one with --bot`
-        : "no integration is shared with every root; is notion.rootIds right?",
+        : perRoot.length
+          ? "no integration is shared with every root shared directly; choose one with --bot"
+          : "no root is shared with an integration directly; is notion.rootIds right?",
     );
   }
   const role = perRoot[0]!.find((p) => normalizeNotionId(p.bot_id!) === chosen)!.role;

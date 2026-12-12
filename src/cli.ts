@@ -492,7 +492,9 @@ program
       const shared = rows.filter((r) => !r.status.startsWith("failed") && r.status !== "would connect");
       if (shared.length) await writeRefreshIds(exportPaths(config.outDir), shared.map((r) => r.exportedParent));
       if (!rows.length) log("connect: the integration sees every page and database under the roots");
-      else if (!o.apply) log(`connect: ${rows.length} found (details in ${join(config.outDir, "connect-report.json")}); run with --apply to add the integration to them`);
+      else if (!o.apply && rows.some((r) => r.status === "would connect"))
+        log(`connect: ${rows.length} found (details in ${join(config.outDir, "connect-report.json")}); run with --apply to add the integration to them`);
+      else if (!o.apply) log(`connect: ${rows.length} found, none to change; run \`export --update\` (it reads their parents again) and then \`import\``);
       else log(`connect: done; run \`export --update\` (it reads their parents again) and then \`import\``);
     } finally {
       await s.close();
