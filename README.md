@@ -219,7 +219,7 @@ People who cannot be mapped become plain "@name" text and are listed in the `pla
 
 The Notion API does not expose sharing, so `n2c sharing-report` opens a browser window on Notion, waits for you to log in, and reads each exported page's sharing through the Notion web app's own requests in that window. It writes:
 
-- `out/sharing-report.csv`: one row per page, database and row, with who it is shared with in Notion (inherited from the nearest ancestor with its own sharing), the Confluence space, the restriction n2c will set, and concerns: public in Notion; limited in Notion but open to the whole Confluence space; someone who can open it in Notion is not in the restriction; people or groups with no Confluence equivalent.
+- `out/sharing-report.csv`: one row per page, database and row, with who it is shared with in Notion (its own entries plus those inherited from its ancestors, up to the nearest one whose sharing does not inherit from its parent), the Confluence space, the restriction n2c will set, and concerns: public in Notion; limited in Notion but open to the whole Confluence space; someone who can open it in Notion is not in the restriction; people or groups with no Confluence equivalent.
 - `out/sharing-summary.json`: counts per space.
 
 Notion groups, teamspaces and the whole workspace are matched to Confluence groups through `sharing.principalMap` (key: Notion id or name, or `workspace`; value: Confluence group id). People are matched through the user mapping.

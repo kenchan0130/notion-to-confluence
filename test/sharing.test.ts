@@ -57,6 +57,29 @@ const blocks: Record<string, Record<string, unknown>> = {
   // 9 Guest added under Wiki; 10 workspace access taken away under Wiki
   [id(9)]: { id: id(9), parent_table: "block", parent_id: id(1), space_id: SPACE, permissions: [{ type: "user_permission", role: "reader", user_id: "u-g" }] },
   [id(10)]: { id: id(10), parent_table: "block", parent_id: id(1), space_id: SPACE, permissions: [{ type: "space_permission", role: "none" }] },
+  // 11 Board (own sharing under Wiki: two people and its teamspace) ─ 12 Minutes (inherits)
+  [id(11)]: {
+    id: id(11),
+    parent_table: "block",
+    parent_id: id(1),
+    space_id: SPACE,
+    permissions: [
+      { type: "explicit_team_permission", role: "editor", team_id: TEAM },
+      { type: "bot_permission", role: { read_content: true }, bot_id: "b-1" },
+      { type: "user_permission", role: "editor", user_id: "u-a" },
+      { type: "restricted_permission" },
+    ],
+  },
+  [id(12)]: { id: id(12), parent_table: "block", parent_id: id(11), space_id: SPACE },
+  // 13 Notice: own sharing that still names the whole workspace; 14 own sharing with nobody
+  [id(13)]: {
+    id: id(13),
+    parent_table: "block",
+    parent_id: id(3),
+    space_id: SPACE,
+    permissions: [{ type: "restricted_permission" }, { type: "user_permission", role: "editor", user_id: "u-a" }, { type: "space_permission", role: "editor" }],
+  },
+  [id(14)]: { id: id(14), parent_table: "block", parent_id: id(1), space_id: SPACE, permissions: [{ type: "restricted_permission" }, { type: "bot_permission", role: { read_content: true }, bot_id: "b-1" }] },
   [id(7)]: { id: id(7), parent_table: "space", parent_id: SPACE, space_id: SPACE, permissions: [{ type: "group_permission", role: "reader", group_id: GROUP }] },
 };
 const others: Record<string, Record<string, Record<string, unknown>>> = {
@@ -142,6 +165,15 @@ describe("effective sharing", () => {
     expect(src.calls).toBeLessThanOrEqual(4);
   });
 
+  it("stops at a block with its own sharing instead of inheriting from above it", async () => {
+    const cache = await loadSharingRecords(new FakeSource(), [id(12), id(13), id(14)]);
+    // Wiki above it is open to the workspace; Board and what is under it are not.
+    expect(sharingOf(cache, id(12))).toMatchObject({ from: id(11) });
+    expect(sharingOf(cache, id(12)).principals.map((p) => p.kind)).toEqual(["teamspace", "user"]);
+    expect(sharingOf(cache, id(13)).principals.map((p) => p.kind)).toEqual(["user", "workspace"]);
+    expect(sharingOf(cache, id(14))).toMatchObject({ principals: [], note: expect.stringMatching(/own sharing/) });
+  });
+
   it("reports pages the logged-in account cannot read", async () => {
     const cache = await loadSharingRecords(new FakeSource(), [id(99)]);
     expect(sharingOf(cache, id(99))).toMatchObject({ principals: [], note: expect.stringMatching(/no access/) });
@@ -173,6 +205,25 @@ describe("sharing report", () => {
     expect(by(r, 5).confluenceEquivalent).toBe("group:g-platform");
     expect(by(r, 6).concerns).toContain(CONCERNS.public);
     expect(by(r, 7).concerns).toEqual(expect.arrayContaining([CONCERNS.unmapped, CONCERNS.opensUp]));
+  });
+
+  it("flags a page with its own sharing under a page open to everyone", async () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "Wiki", { type: "workspace" }));
+    s.addPage(page(11, "Board", { type: "page_id", id: id(1) }));
+    s.addPage(page(12, "Minutes", { type: "page_id", id: id(11) }));
+    const cache = await loadSharingRecords(new FakeSource(), [...s.pages.keys()]);
+    const r = buildSharingRows({
+      store: s,
+      sharingOf: (x) => sharingOf(cache, x),
+      users: UserDirectory.fromSources([{ id: "u-a", name: "Alice" }], undefined, { "u-a": "acc-a" }),
+      principalMap: { workspace: "g-all", Platform: "g-platform" },
+      spaceOf: () => "100",
+      restrictionsFor: () => undefined,
+    });
+    expect(by(r, 1).concerns).toEqual([]);
+    expect(by(r, 11).concerns).toEqual([CONCERNS.opensUp]);
+    expect(by(r, 12)).toMatchObject({ sharingFrom: id(11), concerns: [CONCERNS.opensUp] });
   });
 
   it("flags people who would lose access through an n2c restriction", async () => {

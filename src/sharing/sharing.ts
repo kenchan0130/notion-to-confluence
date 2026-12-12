@@ -124,6 +124,8 @@ export async function loadSharingRecords(source: RecordSource, ids: string[], ca
  * Effective sharing of a block. TODO(verify): Notion permissions are taken to add up down the
  * tree: a page's own entries come on top of what it inherits, and the nearest entry for the same
  * person, group or teamspace wins (so a nearer role "none" takes inherited access away).
+ * A block marked with a `restricted_permission` item does not inherit (seen on a live
+ * workspace: an integration on its parent did not reach it), so the walk stops there.
  * `from` is the nearest block with entries of its own, or the teamspace.
  */
 export function sharingOf(cache: RecordCache, id: string): Sharing {
@@ -147,7 +149,8 @@ export function sharingOf(cache: RecordCache, id: string): Sharing {
     if (!v || !Object.keys(v).length) return result(`no access to ${cur.table} ${cur.id} (not shared with the logged-in account, or deleted)`);
     // Integrations ("connections") appear as bot permissions; they do not decide who can open
     // a page, so a block that has only those inherits like one without permissions.
-    const perms = ((v.permissions as Array<Record<string, unknown>> | undefined) ?? []).filter((p) => p.type !== "bot_permission");
+    const all = (v.permissions as Array<Record<string, unknown>> | undefined) ?? [];
+    const perms = all.filter((p) => p.type !== "bot_permission" && p.type !== "restricted_permission");
     if (cur.table === "team") {
       // A page at the top of a teamspace follows the teamspace's permissions: a space_permission
       // there means every workspace member (an open teamspace), else only its members.
@@ -157,6 +160,12 @@ export function sharingOf(cache: RecordCache, id: string): Sharing {
     }
     if (cur.table === "space") return result("no permissions found up to the workspace");
     if (cur.table === "block" && perms.length) add(perms.map((p) => named(cache, v, parsePermission(p))), normalizeNotionId(cur.id));
+    // A block with its own sharing ("restricted_permission") does not inherit: only its own
+    // entries, and those of its descendants already collected, decide who can open it.
+    if (cur.table === "block" && all.some((p) => p.type === "restricted_permission")) {
+      from ??= normalizeNotionId(cur.id);
+      return result("restricted to its own sharing, which lists nobody");
+    }
     cur = parentPointer(v);
   }
   return result("no permissions found");
