@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { APIResponseError, type Client } from "@notionhq/client";
 import { describe, expect, it } from "vitest";
 import { NotionExporter } from "../src/notion/exporter.js";
-import { childRefs, isUnchanged } from "../src/notion/update.js";
+import { childRefs, isUnchanged, readRefreshIds, removeRefreshIds, writeRefreshIds } from "../src/notion/update.js";
+import { exportPaths } from "../src/notion/exporter.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const P = id(1); // root page
@@ -122,6 +123,29 @@ describe("export --update", () => {
     const db = JSON.parse(await readFile(join(outDir, "notion", "databases", `${D}.json`), "utf8"));
     expect(db.dataSources[0].rowIds).toEqual([R1, R3]);
     expect(logs.at(-1)).toContain("1 added, 1 changed, 3 unchanged, 1 removed");
+  });
+
+  it("reads a page again for refreshIds although unchanged, finding a page shared later", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    await new NotionExporter(fakeNotion(w, []), { outDir }).run([P]);
+    // A page under P becomes visible to the integration: P's edit time does not move.
+    const N = id(8);
+    w.pages.set(N, { lastEdited: OLD, parent: { type: "page_id", page_id: P } });
+    w.blocks.set(P, [...w.blocks.get(P)!, { object: "block", id: N, type: "child_page", has_children: false, child_page: { title: "N" } }]);
+
+    const plain: string[] = [];
+    await new NotionExporter(fakeNotion(w, plain), { outDir, update: true }).run([P]);
+    expect(plain).toEqual([]); // P is unchanged, so N stays unseen
+
+    const fetched: string[] = [];
+    const exporter = new NotionExporter(fakeNotion(w, fetched), { outDir, update: true, refreshIds: [P, id(9)] });
+    await exporter.run([P]);
+    expect(fetched.sort()).toEqual([P, N].sort());
+    expect([...exporter.refreshed]).toEqual([P]); // id(9) was not reached
+    const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
+    expect(report.added).toEqual([N]);
+    expect(report.changed).toEqual([P]);
   });
 
   it("keeps exported rows under the row cap when a new row comes first", async () => {
@@ -314,6 +338,16 @@ describe("export --update", () => {
 });
 
 describe("update helpers", () => {
+  it("keeps the pages to read again that were not reached", async () => {
+    const paths = exportPaths(await mkdtemp(join(tmpdir(), "n2c-refresh-")));
+    await writeRefreshIds(paths, [P, C]);
+    await writeRefreshIds(paths, [C, D]);
+    expect(await readRefreshIds(paths)).toEqual([P, C, D].sort());
+    expect(await removeRefreshIds(paths, new Set([P, D]))).toEqual([C]);
+    expect(await removeRefreshIds(paths, new Set([C]))).toEqual([]);
+    expect(await readRefreshIds(paths)).toEqual([]);
+  });
+
   it("treats a file as current only when written a minute after the edit", () => {
     const local = { kind: "page" as const, lastEditedTime: OLD, exportedAt: "2026-01-01T00:00:59.000Z" };
     expect(isUnchanged(OLD, local)).toBe(false); // same minute: an edit may be missing

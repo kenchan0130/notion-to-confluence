@@ -92,7 +92,9 @@ and databases that were shared with it, and everything under them.
    a page that is not in Confluence is counted, not linked). Put it under a page of your choice
    with a `spaces` rule's `parentId`.
 6. **Check** with `n2c export` and `n2c plan`: anything not shared with the connection is
-   simply missing. `n2c sharing-report` shows who can open each object in Notion.
+   simply missing. `n2c sharing-report` shows who can open each object in Notion, and
+   `n2c connect` finds what the connection cannot see under the roots and adds it there
+   (see [Pages the connection cannot see](#pages-the-connection-cannot-see-n2c-connect)).
 
 The Notion API version is pinned to `2025-09-03` (`notion.apiVersion`). In this version one database can have several data sources.
 
@@ -222,7 +224,7 @@ The Notion API does not expose sharing, so `n2c sharing-report` opens a browser 
 
 Notion groups, teamspaces and the whole workspace are matched to Confluence groups through `sharing.principalMap` (key: Notion id or name, or `workspace`; value: Confluence group id). People are matched through the user mapping.
 
-The Notion login (used by `sharing-report` and `resolve-views`) is stored like the Confluence one: its Notion cookies go in the OS keyring, under service `n2c`, account `storage-state:notion:<Notion host>`, so later runs, for other spaces too, ask you to log in only after it expires. It is never written to disk or logged, and the run that first stores it says so. This session can read and change everything the Notion account can, so delete it when the migration is done with `n2c logout --notion`, or pass `--no-store-session` to log in every time without storing it.
+The Notion login (used by `sharing-report`, `connect` and `resolve-views`) is stored like the Confluence one: its Notion cookies go in the OS keyring, under service `n2c`, account `storage-state:notion:<Notion host>`, so later runs, for other spaces too, ask you to log in only after it expires. It is never written to disk or logged, and the run that first stores it says so. This session can read and change everything the Notion account can, so delete it when the migration is done with `n2c logout --notion`, or pass `--no-store-session` to log in every time without storing it.
 
 The Notion requests are not an official API and their format has not been checked yet. Run with `--dump` to keep the raw responses in `out/notion-sharing-raw/`, and `--from-dump out/notion-sharing-raw` to rebuild the report from them without opening Notion.
 
@@ -246,10 +248,29 @@ npm run n2c -- export            # --resume skips what is already exported; --up
 npm run n2c -- resolve-views     # linked views whose source the API does not name (log in to Notion in the browser)
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
+npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them
 npm run n2c -- import --dry-run
 npm run n2c -- import            # --force rewrites bodies even if Notion did not change
 npm run n2c -- verify
 ```
+
+### Pages the connection cannot see (`n2c connect`)
+
+A page whose sharing does not inherit from its parent (in Notion, a page shared with a few people only) does not get the connection added to a root, and the public API leaves it out without an error: its parent's body is exported without it. `n2c connect` finds such pages and databases and adds the connection to them, as the Notion app's **… → Connections** menu does:
+
+```sh
+npm run n2c -- connect            # list them (out/connect-report.json); changes nothing
+npm run n2c -- connect --apply    # add the connection to the listed ones
+npm run n2c -- export --update    # reads their parents again
+npm run n2c -- import
+```
+
+- It opens a browser window on Notion like `sharing-report` (same stored login), reads each exported page through the web app, and walks everything in their `content` that the export does not have, nested in toggles and columns too. It lists the pages and databases there with their own sharing (which do not inherit the connection), at any depth. One without its own sharing already inherits the connection and was only created since the export: it is listed as such, not changed. Deleted ones are skipped.
+- The connection to add is the one every root is shared with, with the capabilities it has there; when the roots are shared with several, pick one with `--bot <id>` (the id is in the error).
+- `--apply` adds it as the logged-in user, through the request the app itself sends (recorded from the app, 2026-12-12), reads the page again to confirm, and reports each one; one failure does not stop the others. Unlike the menu, it does not change the page's last edited time.
+- Adding the connection does not change the parent's last edited time, so `export --update` would keep the parent's old body. `connect` writes the parents to `out/notion/refresh.json`, and the next `export --update` reads them again; those it could not reach stay in the file for the run after. `export --update --refresh <id...>` does the same for pages you name.
+- Only what lies under the roots is touched. Rows of a database with their own sharing are not found (they are in no page's content). Links and mentions to pages outside the roots stay as they are; share those yourself if they should be migrated.
+- It writes Notion permissions: read the list before `--apply`, and set the Confluence `restrictions` for those pages first, since they are usually limited on purpose.
 
 ### Keeping up with Notion (`export --update`)
 
@@ -406,6 +427,7 @@ Before an object counts as failed, `export` retries what may pass on a second tr
 | `export --update` | Run `export --update` again. Pages fetched before the stop count as unchanged; the report and `notion/removed/` are only written at the end. |
 | `import` | Run `import` again. Progress is saved after each step (state file, written atomically): created objects are found again, a stub page or an empty database left by a create that was cut off is taken over, bodies and database values are compared and written again only when needed. |
 | `sharing-report`, `verify`, `release-restrictions` | Run again; they change nothing that a repeat would break. |
+| `connect --apply` | Run again: pages that already have the connection are skipped. |
 
 Two gaps remain: a footer comment posted just before the stop, and not recorded yet, is posted again; and an `import` stopped inside the Confluence database UI may leave a placeholder entry, which the next run removes.
 

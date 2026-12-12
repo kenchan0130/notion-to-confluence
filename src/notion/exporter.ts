@@ -58,6 +58,11 @@ export interface ExportOptions {
   concurrency?: number;
   /** Also read comments on each block (one request per block). Default true. */
   blockComments?: boolean;
+  /**
+   * --update: pages read again even if unchanged. A page shared with the integration later does
+   * not change its parent's edit time, so the parent's stored body does not list it.
+   */
+  refreshIds?: Iterable<string>;
   log?: (msg: string) => void;
   /** The Notion client's network gate: file downloads then wait for the network with it. */
   networkGate?: NetworkGate;
@@ -73,6 +78,9 @@ export interface ExportOptions {
 export class NotionExporter {
   private readonly paths: ExportPaths;
   private readonly seen = new Set<string>();
+  private readonly refresh: Set<string>;
+  /** --update: the refreshIds that were read again in this run. */
+  readonly refreshed = new Set<string>();
   private readonly queue: Array<{ kind: "page" | "database" | "unknown"; id: string }> = [];
   private readonly log: (msg: string) => void;
   private readonly download: (url: string, dest: string) => Promise<void>;
@@ -90,6 +98,7 @@ export class NotionExporter {
     private readonly opts: ExportOptions,
   ) {
     this.paths = exportPaths(opts.outDir);
+    this.refresh = new Set([...(opts.refreshIds ?? [])].map(normalizeNotionId));
     this.log = opts.log ?? (() => {});
     this.download =
       opts.download ?? ((url, dest) => downloadFile(url, dest, { onRetry: this.log, ...(opts.networkGate ? { networkGate: opts.networkGate } : {}) }));
@@ -270,7 +279,7 @@ export class NotionExporter {
     if (this.opts.update) {
       // Rows come with their last_edited_time from the data source query: no call when unchanged.
       const hint = this.rowLastEdited.get(id);
-      if (hint && isUnchanged(hint, this.local.get(id), this.previousExportAt)) return this.keepPage(id);
+      if (hint && !this.refresh.has(id) && isUnchanged(hint, this.local.get(id), this.previousExportAt)) return this.keepPage(id);
     }
     const page = prefetched ?? (await this.retrieveOrGone(id, () => this.notion.pages.retrieve({ page_id: id })));
     if (!page) return;
@@ -278,8 +287,10 @@ export class NotionExporter {
     if (this.opts.update) {
       const p = page as { archived?: boolean; in_trash?: boolean };
       if (p.archived || p.in_trash) return this.markRemoved(id, "archived or in the trash");
-      if (isUnchanged(page.last_edited_time, this.local.get(id), this.previousExportAt)) return this.keepPage(id);
-      this.countExported(id, page.last_edited_time);
+      const refresh = this.refresh.has(id);
+      if (!refresh && isUnchanged(page.last_edited_time, this.local.get(id), this.previousExportAt)) return this.keepPage(id);
+      if (refresh && this.local.has(id)) this.report.changed.push(id);
+      else this.countExported(id, page.last_edited_time);
     }
     this.log(`page ${id}`);
 
@@ -309,6 +320,7 @@ export class NotionExporter {
       _exportedAt: startedAt,
     };
     await writeFileAtomic(dest, JSON.stringify(out, null, 2));
+    if (this.refresh.has(id)) this.refreshed.add(id);
   }
 
   private async exportBlocks(parentBlockId: string): Promise<ExportedBlock[]> {

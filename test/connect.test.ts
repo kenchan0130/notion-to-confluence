@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import { ExportStore } from "../src/export-store.js";
+import type { ExportedPage } from "../src/notion/model.js";
+import { connectTransaction, integrationOf, planConnections } from "../src/sharing/connect.js";
+import type { NotionRecord, RecordPointer, RecordSource } from "../src/sharing/records.js";
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const ROOT = id(1);
+const PARENT = id(2); // exported, holds a hidden page inside a toggle
+const TOGGLE = id(3);
+const HIDDEN = id(4); // restricted, not exported
+const INNER = id(5); // inside HIDDEN, inherits from it
+const INNER_RESTRICTED = id(6); // inside HIDDEN, its own sharing
+const DELETED = id(7);
+const NEW_PAGE = id(8); // created after the export, inherits the connection
+const HIDDEN_COLUMN = id(9); // a block the export lacks, holding a restricted page
+const IN_COLUMN = id(10);
+const SPACE = id(90);
+const BOT = id(91);
+const OTHER_BOT = id(92);
+const ROLE = { read_content: true, read_comment: true };
+
+const page = (pid: string, blocks: ExportedPage["blocks"]): ExportedPage =>
+  ({
+    kind: "page",
+    id: pid,
+    url: "",
+    title: "T",
+    parent: { type: "workspace" },
+    createdTime: "2025-01-01T00:00:00.000Z",
+    createdBy: "u",
+    lastEditedTime: "2025-01-01T00:00:00.000Z",
+    lastEditedBy: "u",
+    properties: {},
+    blocks,
+    comments: [],
+  }) as unknown as ExportedPage;
+
+const block = (bid: string, value: Record<string, unknown>): NotionRecord => ({ table: "block", id: bid, value: { id: bid, space_id: SPACE, alive: true, ...value } });
+const bot = (b: string) => ({ type: "bot_permission", bot_id: b, role: ROLE });
+
+class FakeSource implements RecordSource {
+  constructor(private readonly records: NotionRecord[]) {}
+  async fetch(pointers: RecordPointer[]) {
+    return pointers.map((p) => this.records.find((r) => r.table === p.table && r.id === p.id)).filter((r): r is NotionRecord => !!r);
+  }
+}
+
+const setup = (hiddenPermissions: unknown[]) => {
+  const store = new ExportStore();
+  store.addPage(page(ROOT, [{ id: PARENT, type: "child_page" }]));
+  store.addPage(page(PARENT, [{ id: TOGGLE, type: "toggle", has_children: true, _children: [] }]));
+  const source = new FakeSource([
+    block(ROOT, { type: "page", content: [PARENT], permissions: [bot(BOT), bot(OTHER_BOT)] }),
+    block(PARENT, { type: "page", content: [TOGGLE, DELETED, NEW_PAGE, HIDDEN_COLUMN] }),
+    block(NEW_PAGE, { type: "page", properties: { title: [["New"]] } }),
+    block(HIDDEN_COLUMN, { type: "column_list", content: [IN_COLUMN] }),
+    block(IN_COLUMN, { type: "collection_view_page", collection_id: id(11), permissions: [{ type: "restricted_permission" }] }),
+    { table: "collection", id: id(11), value: { name: [["Ledger"]] } },
+    block(TOGGLE, { type: "toggle", content: [HIDDEN] }),
+    block(HIDDEN, { type: "page", properties: { title: [["Payroll"]] }, content: [INNER, INNER_RESTRICTED], permissions: hiddenPermissions }),
+    block(INNER, { type: "page", properties: { title: [["Inner"]] } }),
+    block(INNER_RESTRICTED, { type: "page", properties: { title: [["Own sharing"]] }, permissions: [{ type: "restricted_permission" }] }),
+    block(DELETED, { type: "page", alive: false }),
+  ]);
+  return { store, source };
+};
+
+describe("connect", () => {
+  it("finds hidden pages, also inside toggles, and restricted pages inside them", async () => {
+    const { store, source } = setup([{ type: "restricted_permission" }]);
+    const plan = await planConnections({ store, source, rootIds: [ROOT], botId: BOT });
+    expect(plan.botId).toBe(BOT);
+    expect(plan.role).toEqual(ROLE);
+    const rows = plan.targets.map((t) => [t.id, t.title, t.reason, t.exportedParent, t.connected]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    expect(rows).toEqual([
+      [HIDDEN, "Payroll", "hidden", PARENT, false],
+      [INNER_RESTRICTED, "Own sharing", "restricted-inside", PARENT, false],
+      [NEW_PAGE, "New", "not-exported", PARENT, false],
+      [IN_COLUMN, "Ledger", "restricted-inside", PARENT, false],
+    ]);
+  });
+
+  it("marks a page that already has the integration", async () => {
+    const { store, source } = setup([{ type: "restricted_permission" }, bot(BOT)]);
+    const plan = await planConnections({ store, source, rootIds: [ROOT], botId: BOT });
+    expect(plan.targets.find((t) => t.id === HIDDEN)).toMatchObject({ id: HIDDEN, reason: "hidden", connected: true });
+  });
+
+  it("takes the integration every root shares, or asks which one", () => {
+    const root = (perms: unknown[]) => block(ROOT, { type: "page", permissions: perms });
+    expect(integrationOf([root([bot(BOT)])])).toEqual({ botId: BOT, role: ROLE });
+    expect(() => integrationOf([root([bot(BOT), bot(OTHER_BOT)])])).toThrow(/--bot/);
+    expect(() => integrationOf([root([bot(BOT)])], OTHER_BOT)).toThrow(/not shared with every root/);
+    expect(() => integrationOf([root([])])).toThrow(/no integration/);
+  });
+
+  it("builds the transaction the web app sends", () => {
+    let n = 0;
+    const body = connectTransaction({ id: HIDDEN, spaceId: SPACE }, BOT, ROLE, () => `uuid-${++n}`);
+    expect(body).toEqual({
+      requestId: "uuid-1",
+      transactions: [
+        {
+          id: "uuid-2",
+          spaceId: SPACE,
+          debug: { userAction: "n2c.connect" },
+          operations: [
+            {
+              pointer: { table: "block", id: HIDDEN, spaceId: SPACE },
+              path: ["permissions"],
+              command: "setPermissionItem",
+              args: { type: "bot_permission", bot_id: BOT, parent_id: SPACE, parent_table: "space", role: ROLE },
+            },
+          ],
+        },
+      ],
+    });
+  });
+});

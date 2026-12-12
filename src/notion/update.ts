@@ -1,5 +1,5 @@
 import writeFileAtomic from "write-file-atomic";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExportPaths } from "./exporter.js";
 import type { ExportedBlock, ExportedDatabase, ExportedPage } from "./model.js";
@@ -106,4 +106,35 @@ async function safeReaddir(dir: string): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * Pages that the next `export --update` reads again although unchanged (`notion/refresh.json`):
+ * `n2c connect` adds the parents of what it shared, whose stored bodies do not list it yet.
+ */
+export async function readRefreshIds(paths: ExportPaths): Promise<string[]> {
+  const file = join(paths.root, "refresh.json");
+  const raw = await readFile(file, "utf8").catch(() => undefined);
+  if (!raw) return [];
+  let ids: unknown;
+  try {
+    ids = (JSON.parse(raw) as { ids?: unknown }).ids;
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON (${e instanceof Error ? e.message : String(e)}); fix or delete it`);
+  }
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+}
+
+export async function writeRefreshIds(paths: ExportPaths, ids: Iterable<string>): Promise<void> {
+  await mkdir(paths.root, { recursive: true });
+  const all = [...new Set([...(await readRefreshIds(paths)), ...ids])].sort();
+  await writeFileAtomic(join(paths.root, "refresh.json"), JSON.stringify({ ids: all }, null, 2));
+}
+
+/** Drops the pages that were read again; returns those left. The file goes when none are. */
+export async function removeRefreshIds(paths: ExportPaths, done: ReadonlySet<string>): Promise<string[]> {
+  const left = (await readRefreshIds(paths)).filter((id) => !done.has(id));
+  if (left.length) await writeFileAtomic(join(paths.root, "refresh.json"), JSON.stringify({ ids: left }, null, 2));
+  else await rm(join(paths.root, "refresh.json"), { force: true });
+  return left;
 }
