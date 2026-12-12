@@ -152,12 +152,9 @@ export class DatabaseMigrator {
 
   async run(jobs: DbJob[]): Promise<void> {
     const { log, concurrency } = this.d;
-    // API reads only, so all at once. A database that fails the check takes the full path.
-    const current = new Set(
-      (await Promise.all(jobs.map(async (job) => ((await this.matchesExport(job).catch(() => false)) ? job : undefined)))).filter(
-        (j): j is DbJob => !!j,
-      ),
-    );
+    // API reads only. A database that fails the check takes the full path.
+    const checked = await runPool(jobs, concurrency, (job) => this.matchesExport(job));
+    const current = new Set(checked.filter((r) => r.ok && r.value).map((r) => r.item));
     if (current.size) log(`databases: ${current.size} of ${jobs.length} already match the export; not opening them in the browser`);
     const a = await runPool(jobs.filter((j) => !current.has(j)), concurrency, (job) => this.phaseA(job));
     for (const r of a) if (!r.ok) this.fail(r.item, r.error);
@@ -272,17 +269,17 @@ export class DatabaseMigrator {
       // The flag alone is not trusted: an interrupted or failed earlier run may have left fields
       // missing or unnamed. defineFields itself refuses to reset a database that has imported rows.
       let appended = false;
-      let defined = false;
       if (!flags.fieldsDefined || !(await this.fieldsPresent(job, fields))) {
         appended = await this.defineFields(ui, job, fields);
-        defined = true;
+        // New fields: phase B makes sure each entry link field points at its database again.
+        state.update(job.db.id, { db: { ...state.get(job.db.id)!.db, relationsDone: false } });
         state.update(job.db.id, { db: { ...flags, fieldsDefined: true } });
         await state.save();
       }
       const imported = await this.importRows(ui, job, fields);
       ui = imported.ui;
       // A fresh grid after changes to its fields or rows; otherwise the open one is current.
-      if (defined || imported.count || imported.removed) ui = await DatabaseUi.open(w.page, this.dbUrl(job));
+      if (this.touched.has(job.db.id)) ui = await DatabaseUi.open(w.page, this.dbUrl(job));
       // Always driven by the API diff, so re-runs repair rows that are wrong or were added later.
       await this.pasteColumns(ui, job, fields, pasteFields(fields));
       // CSV columns of existing rows (e.g. edited by hand after an earlier run) are repaired by
@@ -396,9 +393,8 @@ export class DatabaseMigrator {
     return index;
   }
 
-  /** Imports missing rows by CSV. Returns the UI to keep using (it may reopen the page). */
   /** Imports the rows that have no entry yet; returns the grid to go on with and how many were imported. */
-  async importRows(ui: DatabaseUi, job: DbJob, fields: FieldPlan[]): Promise<{ ui: DatabaseUi; count: number; removed: number }> {
+  async importRows(ui: DatabaseUi, job: DbJob, fields: FieldPlan[]): Promise<{ ui: DatabaseUi; count: number }> {
     const cols = csvFields(fields);
     const notes = this.report(job).valueNotes;
     // Rows imported by an earlier (possibly interrupted) run are found by Notion ID.
@@ -450,7 +446,7 @@ export class DatabaseMigrator {
       this.touched.add(job.db.id);
       this.d.log(`  database "${job.db.title}": removed ${blank.length} blank entries`);
     }
-    return { ui, count: imported, removed: blank.length };
+    return { ui, count: imported };
   }
 
   /**
@@ -560,8 +556,9 @@ export class DatabaseMigrator {
         return v?.kind === "entryLink" ? (v.pending ?? []) : [];
       }));
       if (pending.length) throw new Error(`${pending.length} related rows have no entry in their database yet (did that database fail?); run again after it is filled`);
-      // Nothing to paste per the API: skip the browser. A field missing its source database
-      // cannot hold the links, so it shows up here as a mismatch and still goes the long way.
+      // Nothing to paste per the API: skip the browser. Only once a run has made sure each field
+      // points at its database since the fields were last defined: an empty field without its
+      // source database matches the export too.
       const diff = compareEntries({
         fields: rel,
         apiFields: await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId),
@@ -569,7 +566,8 @@ export class DatabaseMigrator {
         expected,
         entryIdOf: (rowId) => state.get(rowId)?.entryId,
       });
-      if (diff.mismatches.length || diff.missingRows.length || diff.missingFields.length) {
+      const linked = !!state.get(job.db.id)?.db?.relationsDone;
+      if (!linked || diff.mismatches.length || diff.missingRows.length || diff.missingFields.length) {
         this.d.log(`  database "${job.db.title}": linking ${rel.length} relation fields`);
         const w = await backend.openWorker();
         try {
