@@ -170,11 +170,17 @@ export const ConfigSchema = z.object({
     .default({ notionOrigin: "https://app.notion.com", principalMap: {} }),
   outDir: z.string().default("out"),
   statePath: z.string().default("n2c.state.json"),
+  /**
+   * State files of other spaces migrated with n2c (relative to this config). Links and mentions
+   * to their pages resolve to those Confluence pages; the next `import` rewrites the bodies whose
+   * links now go there. Read only.
+   */
+  linkStates: z.array(z.string()).default([]),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
 /**
- * Reads and checks a config file. Relative paths in it (outDir, statePath, userMapPath, browser.executablePath, and
+ * Reads and checks a config file. Relative paths in it (outDir, statePath, linkStates, userMapPath, browser.executablePath, and
  * lightpanda.binaryPath unless a bare command name) are relative to the file, so a directory per space can hold its config,
  * export, state and user map side by side and be run from anywhere with `-c`.
  */
@@ -206,6 +212,7 @@ export function resolveConfigPaths(config: Config, baseDir: string): Config {
     ...config,
     outDir: at(config.outDir),
     statePath: at(config.statePath),
+    linkStates: config.linkStates.map(at),
     ...(config.userMapPath !== undefined ? { userMapPath: at(config.userMapPath) } : {}),
     browser: {
       ...config.browser,

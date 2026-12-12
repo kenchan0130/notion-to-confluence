@@ -12,6 +12,7 @@ import { p, rt } from "./fixtures.js";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const A = id(1);
 const B = id(2);
+const X = id(3); // a page another space migrated
 
 const page = (pid: string, title: string, blocks: ExportedPage["blocks"]): ExportedPage => ({
   kind: "page",
@@ -34,10 +35,10 @@ describe("page bodies written again for their links", () => {
     await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
   });
 
-  const setup = async () => {
+  const setup = async (opts: { linkTo?: string; linkedStates?: MigrationState[] } = {}) => {
     const dir = await mkdtemp(join(tmpdir(), "n2c-links-"));
     dirs.push(dir);
-    const a = page(A, "A", [p(rt("see B", {}, `https://app.notion.com/p/${B.replaceAll("-", "")}`))]);
+    const a = page(A, "A", [p(rt("see B", {}, `https://app.notion.com/p/${(opts.linkTo ?? B).replaceAll("-", "")}`))]);
     const b = page(B, "B", []);
     const store = new ExportStore();
     store.addPage(a);
@@ -53,6 +54,7 @@ describe("page bodies written again for their links", () => {
       state,
       client,
       spaces: { spaceIdFor: () => "1" },
+      linkedStates: opts.linkedStates,
       log: (m: string) => logs.push(m),
     } as never);
     const toWrite = async () => {
@@ -62,7 +64,7 @@ describe("page bodies written again for their links", () => {
     };
     // B is written and has no links of its own.
     const markB = () => state.set(B, { kind: "page", confluenceId: "20", ...written, notionTitle: "B", bodyHash: bodyHash(b) });
-    return { state, toWrite, markB };
+    return { state, toWrite, markB, dir };
   };
 
   it("leaves a body whose links still go nowhere new", async () => {
@@ -76,5 +78,17 @@ describe("page bodies written again for their links", () => {
     expect(await toWrite()).toBe(1);
     state.update(A, { linksResolved: linksKey(new Map([[B, "https://example.atlassian.net/wiki/pages/20"]])) });
     expect(await toWrite()).toBe(0);
+  });
+
+  it("resolves a link to a page another space migrated (linkStates)", async () => {
+    const plain = await setup({ linkTo: X });
+    expect(await plain.toWrite()).toBe(0); // X is nowhere: nothing to rewrite
+
+    const other = await MigrationState.load(join(plain.dir, "other-state.json"));
+    other.set(X, { kind: "page", confluenceId: "30", webui: "/spaces/OTHER/pages/30" });
+    const linked = await setup({ linkTo: X, linkedStates: [other] });
+    expect(await linked.toWrite()).toBe(1);
+    linked.state.update(A, { linksResolved: linksKey(new Map([[X, "https://example.atlassian.net/wiki/spaces/OTHER/pages/30"]])) });
+    expect(await linked.toWrite()).toBe(0);
   });
 });

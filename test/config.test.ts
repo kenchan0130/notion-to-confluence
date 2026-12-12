@@ -127,4 +127,10 @@ describe("loadConfig", () => {
     const c = resolveConfigPaths(ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" }, userMapPath: "user-map.csv" }), ".");
     expect([c.outDir, c.statePath, c.userMapPath]).toEqual(["out", "n2c.state.json", "user-map.csv"]);
   });
+
+  it("reads linkStates relative to the config file", () => {
+    const c = resolveConfigPaths(ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" }, linkStates: ["../B/n2c.state.json"] }), join("spaces", "A"));
+    expect(c.linkStates).toEqual([join("spaces", "B", "n2c.state.json")]);
+    expect(ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } }).linkStates).toEqual([]);
+  });
 });
