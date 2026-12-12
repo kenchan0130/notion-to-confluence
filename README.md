@@ -310,10 +310,10 @@ Extra columns are added: `Notion ID`, `Created`, `Last edited`, `Page` (the row'
 3. Import the basic columns with CSV import, mode "add data to existing fields", which also creates the entries (200 rows per import).
 4. Read the entries through the public API and map Notion rows to entries through the `Notion ID` column.
 5. Fill user, page-link and tag columns by pasting an HTML table, 50 rows per paste. On a re-run that imports no new rows, CSV columns whose values differ from the export (for example edited by hand) are repaired the same way, as plain text; the `Notion ID` column is never overwritten. (CSV import drops tag values that have no option yet; a pasted tag creates its option.) The paste event is dispatched to the selected cell, so no system clipboard or window focus is needed. Rows are addressed by their entry id, so the grid's sort order does not matter.
-6. After all databases are done, paste relation columns the same way (first making sure each entry link field points at its target database).
-7. Read every cell back through the public API, compare it with the expected value, and write differences to `out/database-report.json`.
+6. After all databases are done, paste relation columns the same way (first making sure each entry link field points at its target database). A database whose relation columns already match the export through the API is not opened for this.
+7. Read every cell back through the public API, compare it with the expected value, and write differences to `out/database-report.json`. A database changed in the UI during this run is read again until it matches or 5 minutes pass, since the API shows UI changes late; one left as it was is read once.
 
-Databases are processed in parallel (`--concurrency`); each runs in its own browser tab.
+Databases are processed in parallel (`--concurrency`); each runs in its own browser tab. On a re-run, each database set up by an earlier run is first compared with the export through the API: when every field, row and value matches, it is not opened in the browser at all, and that comparison is its result in `out/database-report.json`.
 
 ### Splitting a large database (`databaseSplits`)
 
