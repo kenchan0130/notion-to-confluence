@@ -50,10 +50,16 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
     }
     // CSV columns are pasted only to repair rows that already exist (see Migrator.phaseA): as
     // plain text, the same text the CSV import gets. Text and date verified 2026-12-08.
-    case "text":
+    // Line breaks become <br>: in a plain text node HTML treats them as spaces, and the grid
+    // stored them so (seen 2026-12-12). The <br> is an element, never text, so it cannot show up
+    // as the characters "<br>". TODO(verify): that the grid keeps it as a line break.
+    case "text": {
+      const lines = csvText(v).replace(/\r\n?/g, "\n").split("\n");
+      if (lines.length === 1) return lines[0] ? [{ type: "text", value: lines[0] }] : [];
+      return lines.flatMap((line, i): ElementContent[] => [...(i ? [h("br")] : []), ...(line ? [{ type: "text" as const, value: line }] : [])]);
+    }
     case "date":
     // TODO(verify): number, checkbox and hyperlink paste formats; plain text like the CSV assumed.
-    // TODO(verify): line breaks in text cells (a plain text node may collapse them).
     case "number":
     case "checkbox":
     case "hyperlink": {
@@ -68,9 +74,9 @@ export function pasteTable(rows: ElementContent[][][]): string {
   const table = h("table", [h("tbody", rows.map((r) => h("tr", r.map((cell) => h("td", cell)))))]);
   return toHtml(table, {
     characterReferences: { useNamedReferences: true },
-    // The grid's own clipboard writes <ri:user .../> self-closed; cells never
-    // hold HTML void elements (br, img, ...), so this list can be just ri:user.
-    voids: ["ri:user"],
+    // The grid's own clipboard writes <ri:user .../> self-closed. The only HTML void element
+    // in a cell is the <br> of a line break in text.
+    voids: ["ri:user", "br"],
     closeSelfClosing: true,
     tightSelfClosing: true,
   });

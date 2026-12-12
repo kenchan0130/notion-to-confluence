@@ -194,6 +194,7 @@ describe("paste html", () => {
     // CSV columns are pasted as plain text when repairing existing rows.
     expect(html(pasteCell({ kind: "text", value: "a <b> & c" }, u))).toBe("a &lt;b> &amp; c");
     expect(html(pasteCell({ kind: "text", value: "" }, u))).toBe("");
+    expect(html(pasteCell({ kind: "text", value: "a <b>\nc\r\n\nd" }, u))).toBe("a &lt;b><br/>c<br/><br/>d");
     expect(html(pasteCell({ kind: "date", value: "2026-02-13" }, u))).toBe("2026-02-13");
     expect(html(pasteCell({ kind: "date", value: null }, u))).toBe("");
     expect(html(pasteCell({ kind: "number", value: 1.5 }, u))).toBe("1.5");
