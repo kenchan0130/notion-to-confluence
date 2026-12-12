@@ -53,11 +53,8 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
     // Line breaks become <br>: in a plain text node HTML treats them as spaces, and the grid
     // stored them so (seen 2026-12-12). The <br> is an element, never text, so it cannot show up
     // as the characters "<br>". The grid keeps it as a line break (verified 2026-12-12).
-    case "text": {
-      const lines = csvText(v).replace(/\r\n?/g, "\n").split("\n");
-      if (lines.length === 1) return lines[0] ? [{ type: "text", value: lines[0] }] : [];
-      return lines.flatMap((line, i): ElementContent[] => [...(i ? [h("br")] : []), ...(line ? [{ type: "text" as const, value: line }] : [])]);
-    }
+    case "text":
+      return textWithBreaks(csvText(v));
     case "date":
     // TODO(verify): number, checkbox and hyperlink paste formats; plain text like the CSV assumed.
     case "number":
@@ -67,6 +64,19 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
       return text ? [{ type: "text", value: text }] : [];
     }
   }
+}
+
+/** Text as hast nodes, each line break a <br> element. */
+function textWithBreaks(text: string): ElementContent[] {
+  const out: ElementContent[] = [];
+  text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .forEach((line, i) => {
+      if (i) out.push(h("br"));
+      if (line) out.push({ type: "text", value: line });
+    });
+  return out;
 }
 
 /** rows × columns of cell content → clipboard `text/html`. */
