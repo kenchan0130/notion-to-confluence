@@ -147,16 +147,29 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `link target not migrated: ${title ?? targetId}` });
       return [paragraph([text(`📄 ${title || targetId}`)])];
     }
+    case "unsupported": {
+      // The API names the real type in `block_type` (button, form, …).
+      const kind = String((p as { block_type?: unknown }).block_type ?? "");
+      // Left behind by duplicating a page: no content, and Notion shows nothing for it (seen on a
+      // live workspace, 2026-12-13).
+      if (INVISIBLE_UNSUPPORTED.has(kind)) return [];
+      return [unsupportedNote(b, kind || "unknown", ctx, container)];
+    }
     default:
-      ctx.warn({ blockId: b.id, kind: "unsupported-block", message: `unsupported block: ${b.type}` });
-      return [
-        {
-          type: "panel",
-          attrs: { panelType: "warning" },
-          content: [paragraph([text(`[Notion block not migrated: ${b.type}]`)])],
-        },
-      ];
+      return [unsupportedNote(b, b.type, ctx, container)];
   }
+}
+
+/** Types the API reports as `unsupported` that Notion itself does not show. */
+const INVISIBLE_UNSUPPORTED = new Set(["copy_indicator"]);
+
+/** A note where a block could not be migrated: its Notion type and a link to it in Notion. */
+function unsupportedNote(b: ExportedBlock, kind: string, ctx: ConvertContext, container: Container): AdfNode {
+  ctx.warn({ blockId: b.id, kind: "unsupported-block", message: `unsupported block: ${kind}` });
+  const url = `https://www.notion.so/${ctx.pageId.replaceAll("-", "")}#${b.id.replaceAll("-", "")}`;
+  const content = [text(`A Notion ${kind} block was here and could not be migrated. `), text("Open it in Notion", [link(url)])];
+  if (!PANEL_CONTAINERS.has(container)) return paragraph([text("⚠️ "), ...content]);
+  return { type: "panel", attrs: { panelType: "warning" }, content: [paragraph(content)] };
 }
 
 /** Containers a panel may go into; elsewhere (list items, quotes, callouts) a note is a plain paragraph. */
