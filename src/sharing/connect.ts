@@ -1,3 +1,4 @@
+import { APIResponseError, type Client } from "@notionhq/client";
 import { normalizeNotionId } from "../notion/ids.js";
 import type { ExportStore } from "../export-store.js";
 import type { ExportedBlock } from "../notion/model.js";
@@ -11,6 +12,10 @@ import type { NotionRecord, RecordSource } from "./records.js";
  * inherit from its parent (Notion marks it with a `restricted_permission` item) does not get the
  * connection added to a root. The logged-in user can still read their records, so they are found
  * by comparing each exported page's `content` with the export.
+ *
+ * A page shared so narrowly that the logged-in user cannot read it either comes back as an empty
+ * record: it is listed as `unreadable`, and only `--admin` (a Workspace Owner acting from the
+ * admin content search) can add the integration to it.
  *
  * Rows of a database with their own permissions are not covered: they are not in any `content`.
  */
@@ -34,9 +39,10 @@ export interface ConnectTarget {
   exportedParent: string;
   /**
    * hidden: its own sharing, in an exported page; restricted-inside: its own sharing, inside a
-   * hidden one; not-exported: inherits the connection, only created after the export.
+   * hidden one; not-exported: inherits the connection, only created after the export;
+   * unreadable: the logged-in user cannot read it (type and title unknown; needs `--admin`).
    */
-  reason: "hidden" | "restricted-inside" | "not-exported";
+  reason: "hidden" | "restricted-inside" | "not-exported" | "unreadable";
   /** Has the integration in its own sharing already (shared earlier, not exported yet). */
   connected: boolean;
   collectionId?: string;
@@ -53,6 +59,8 @@ const hasBot = (r: NotionRecord | undefined, botId: string) => permissionsOf(r).
 const isRestricted = (r: NotionRecord | undefined) => permissionsOf(r).some((p) => p.type === "restricted_permission");
 const contentOf = (r: NotionRecord | undefined) => ((r?.value.content as string[] | undefined) ?? []).map(normalizeNotionId);
 const alive = (r: NotionRecord) => r.value.alive !== false;
+/** A record the user may read has a type; one they may not comes back empty or not at all. */
+const readable = (r: NotionRecord | undefined): r is NotionRecord => !!r && typeof r.value.type === "string";
 
 /** Plain text of a record title (`[["text", …], …]`). */
 function titleText(t: unknown): string {
@@ -107,6 +115,7 @@ export async function planConnections(opts: {
   const roots = await source.fetch(opts.rootIds.map((id) => ({ table: "block", id: normalizeNotionId(id) })));
   if (roots.length !== opts.rootIds.length) throw new Error(`only ${roots.length} of ${opts.rootIds.length} roots could be read in Notion`);
   const { botId, role } = integrationOf(roots, opts.botId);
+  const workspaceId = roots.map((r) => r.value.space_id).find((x): x is string => typeof x === "string");
 
   // Everything the export holds, and for each block the exported page it sits in.
   const known = new Set<string>([...store.pages.keys(), ...store.databases.keys()].map(normalizeNotionId));
@@ -131,9 +140,25 @@ export async function planConnections(opts: {
   // is a target. One without it inherits from its parent and was only created since the export.
   const targets: ConnectTarget[] = [];
   const visited = new Set<string>();
-  let level = (await source.fetch([...hiddenIds.keys()].map((id) => ({ table: "block", id })))).filter(alive).map((rec) => ({ rec, parent: hiddenIds.get(rec.id)!, top: true }));
+  // Reads one level; an id the user cannot read becomes an `unreadable` target, as its sharing
+  // is the reason (a page shared with a few people only, or one the admin cannot see either).
+  const read = async (parentOf: Map<string, string>, top: boolean) => {
+    const got = new Map((await source.fetch([...parentOf.keys()].map((id) => ({ table: "block" as const, id })))).map((r) => [r.id, r]));
+    const out: Array<{ rec: NotionRecord; parent: string; top: boolean }> = [];
+    for (const [id, parent] of parentOf) {
+      const rec = got.get(id);
+      if (readable(rec)) {
+        if (alive(rec)) out.push({ rec, parent, top });
+      } else if (!visited.has(id)) {
+        visited.add(id);
+        targets.push({ id, type: "unknown", title: "(cannot be read with your login)", spaceId: workspaceId, exportedParent: parent, reason: "unreadable", connected: false });
+      }
+    }
+    return out;
+  };
+  let level = await read(hiddenIds, true);
   while (level.length) {
-    const next: Array<{ id: string; parent: string }> = [];
+    const next = new Map<string, string>();
     for (const { rec, parent, top } of level) {
       if (visited.has(rec.id)) continue;
       visited.add(rec.id);
@@ -144,7 +169,7 @@ export async function planConnections(opts: {
             id: rec.id,
             type: String(rec.value.type),
             title: titleText((rec.value.properties as { title?: unknown } | undefined)?.title),
-            spaceId: typeof rec.value.space_id === "string" ? rec.value.space_id : undefined,
+            spaceId: typeof rec.value.space_id === "string" ? rec.value.space_id : workspaceId,
             exportedParent: parent,
             reason: !own ? "not-exported" : top ? "hidden" : "restricted-inside",
             connected: hasBot(rec, botId),
@@ -152,10 +177,9 @@ export async function planConnections(opts: {
           });
         }
       }
-      for (const c of contentOf(rec)) if (!visited.has(c)) next.push({ id: c, parent });
+      for (const c of contentOf(rec)) if (!visited.has(c) && !next.has(c)) next.set(c, parent);
     }
-    const parentOf = new Map(next.map((n) => [n.id, n.parent]));
-    level = (await source.fetch([...parentOf.keys()].map((id) => ({ table: "block", id })))).filter(alive).map((rec) => ({ rec, parent: parentOf.get(rec.id)!, top: false }));
+    level = await read(next, false);
   }
   // Databases are named by their collection: read those in one go.
   const untitled = targets.filter((t) => !t.title && t.collectionId);
@@ -171,15 +195,22 @@ export async function planConnections(opts: {
  * The transaction the Notion web app sends when a connection is added from a page's menu
  * (recorded from the app, 2026-12-12), without its second operation, which only sets the page's
  * last edited time and person.
+ *
+ * `admin`: sent as the admin content search sends its permission changes (`inSudoMode`, recorded
+ * 2026-12-13), which a Workspace Owner may do on pages they cannot read. Seen to add a connection
+ * to such a page on 2026-12-13.
+ *
+ * `role: "none"` removes the integration again. TODO(verify): taken to work like the menu's
+ * "Disconnect"; `connect --revert` checks the result through the API.
  */
-export function connectTransaction(t: { id: string; spaceId: string }, botId: string, role: unknown, newId: () => string) {
+export function connectTransaction(t: { id: string; spaceId: string }, botId: string, role: unknown, newId: () => string, admin = false) {
   return {
     requestId: newId(),
     transactions: [
       {
         id: newId(),
         spaceId: t.spaceId,
-        debug: { userAction: "n2c.connect" },
+        debug: { userAction: role === "none" ? "n2c.connect.revert" : "n2c.connect" },
         operations: [
           {
             pointer: { table: "block", id: t.id, spaceId: t.spaceId },
@@ -188,9 +219,72 @@ export function connectTransaction(t: { id: string; spaceId: string }, botId: st
             args: { type: "bot_permission", bot_id: botId, parent_id: t.spaceId, parent_table: "space", role },
           },
         ],
+        ...(admin ? { inSudoMode: true } : {}),
       },
     ],
   };
 }
 
 export { hasBot };
+
+/**
+ * The exported pages and databases the logged-in user cannot read, topmost only (what lies
+ * under one is left out: it follows that one's sharing). `sharing-report` cannot tell who they
+ * are shared with; `connect --self` gives the user read access to them for that.
+ */
+export async function unreadableExported(store: ExportStore, source: RecordSource): Promise<Array<{ id: string; title: string; kind: string }>> {
+  const objects = [...store.pages.values(), ...store.databases.values()];
+  const got = new Map((await source.fetch(objects.map((o) => ({ table: "block" as const, id: normalizeNotionId(o.id) })))).map((r) => [r.id, r]));
+  const unreadable = new Set(objects.map((o) => normalizeNotionId(o.id)).filter((id) => !readable(got.get(id))));
+  return objects
+    .filter((o) => unreadable.has(normalizeNotionId(o.id)) && !store.ancestors(o.id).some((a) => unreadable.has(normalizeNotionId(a))))
+    .map((o) => ({ id: normalizeNotionId(o.id), title: o.title || "Untitled", kind: o.kind }));
+}
+
+/**
+ * Gives a user access to a page, as the admin content search does when a Workspace Owner adds
+ * someone (recorded 2026-12-13; the app also sends an `invite_id`, left out here). `role: "none"`
+ * takes it away again. TODO(verify): sent without `invite_id`, and the removal.
+ */
+export function userPermissionTransaction(t: { id: string; spaceId: string }, userId: string, role: "reader" | "none", newId: () => string) {
+  return {
+    requestId: newId(),
+    transactions: [
+      {
+        id: newId(),
+        spaceId: t.spaceId,
+        debug: { userAction: role === "none" ? "n2c.connect.self.revert" : "n2c.connect.self" },
+        operations: [{ pointer: { table: "block", id: t.id, spaceId: t.spaceId }, path: ["permissions"], command: "setPermissionItem", args: { type: "user_permission", role, user_id: userId } }],
+        inSudoMode: true,
+      },
+    ],
+  };
+}
+
+export { readable };
+
+/**
+ * What the integration can see of a page or database, asked through the public API with its
+ * token: the only check for a page the logged-in user cannot read (admin mode). `trashed`: it
+ * reads it, and the page or database is in the trash.
+ */
+export async function integrationAccess(notion: Pick<Client, "pages" | "databases">, id: string): Promise<"readable" | "trashed" | "none"> {
+  const of = (o: unknown): "trashed" | "readable" => {
+    const r = o as { in_trash?: boolean; archived?: boolean };
+    return r.in_trash || r.archived ? "trashed" : "readable";
+  };
+  // Not shared with the integration: not found, or refused as restricted.
+  const unseen = (e: unknown) => e instanceof APIResponseError && (e.code === "object_not_found" || e.code === "restricted_resource");
+  try {
+    return of(await notion.pages.retrieve({ page_id: id }));
+  } catch (e) {
+    // validation_error: the id is a database, not a page.
+    if (!(unseen(e) || (e instanceof APIResponseError && e.code === "validation_error"))) throw e;
+  }
+  try {
+    return of(await notion.databases.retrieve({ database_id: id }));
+  } catch (e) {
+    if (unseen(e)) return "none";
+    throw e;
+  }
+}
