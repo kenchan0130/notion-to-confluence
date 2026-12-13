@@ -228,6 +228,42 @@ export function connectTransaction(t: { id: string; spaceId: string }, botId: st
 export { hasBot };
 
 /**
+ * The exported pages and databases the logged-in user cannot read, topmost only (what lies
+ * under one is left out: it follows that one's sharing). `sharing-report` cannot tell who they
+ * are shared with; `connect --self` gives the user read access to them for that.
+ */
+export async function unreadableExported(store: ExportStore, source: RecordSource): Promise<Array<{ id: string; title: string; kind: string }>> {
+  const objects = [...store.pages.values(), ...store.databases.values()];
+  const got = new Map((await source.fetch(objects.map((o) => ({ table: "block" as const, id: normalizeNotionId(o.id) })))).map((r) => [r.id, r]));
+  const unreadable = new Set(objects.map((o) => normalizeNotionId(o.id)).filter((id) => !readable(got.get(id))));
+  return objects
+    .filter((o) => unreadable.has(normalizeNotionId(o.id)) && !store.ancestors(o.id).some((a) => unreadable.has(normalizeNotionId(a))))
+    .map((o) => ({ id: normalizeNotionId(o.id), title: o.title || "Untitled", kind: o.kind }));
+}
+
+/**
+ * Gives a user access to a page, as the admin content search does when a Workspace Owner adds
+ * someone (recorded 2026-12-13; the app also sends an `invite_id`, left out here). `role: "none"`
+ * takes it away again. TODO(verify): sent without `invite_id`, and the removal.
+ */
+export function userPermissionTransaction(t: { id: string; spaceId: string }, userId: string, role: "reader" | "none", newId: () => string) {
+  return {
+    requestId: newId(),
+    transactions: [
+      {
+        id: newId(),
+        spaceId: t.spaceId,
+        debug: { userAction: role === "none" ? "n2c.connect.self.revert" : "n2c.connect.self" },
+        operations: [{ pointer: { table: "block", id: t.id, spaceId: t.spaceId }, path: ["permissions"], command: "setPermissionItem", args: { type: "user_permission", role, user_id: userId } }],
+        inSudoMode: true,
+      },
+    ],
+  };
+}
+
+export { readable };
+
+/**
  * What the integration can see of a page or database, asked through the public API with its
  * token: the only check for a page the logged-in user cannot read (admin mode). `trashed`: it
  * reads it, and the page or database is in the trash.

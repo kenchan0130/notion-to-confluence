@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedPage } from "../src/notion/model.js";
 import { APIResponseError } from "@notionhq/client";
-import { connectTransaction, integrationAccess, integrationOf, planConnections } from "../src/sharing/connect.js";
+import { connectTransaction, integrationAccess, integrationOf, planConnections, unreadableExported, userPermissionTransaction } from "../src/sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "../src/sharing/grants.js";
 import type { NotionRecord, RecordPointer, RecordSource } from "../src/sharing/records.js";
 
@@ -143,6 +143,32 @@ describe("connect", () => {
   });
 });
 
+describe("connect --self", () => {
+  it("lists the topmost exported objects the login cannot read", async () => {
+    const { store, source } = setup([{ type: "restricted_permission" }]);
+    // HIDDEN and INNER are exported now; the login can read neither (HIDDEN shared with a few people).
+    store.addPage({ ...page(HIDDEN, []), parent: { type: "block_id", id: TOGGLE } } as ExportedPage);
+    store.addPage({ ...page(INNER, []), parent: { type: "page_id", id: HIDDEN } } as ExportedPage);
+    const unreadable = new FakeSource(
+      (source as unknown as { records: NotionRecord[] }).records.filter((r) => r.id !== HIDDEN && r.id !== INNER),
+    );
+    expect((await unreadableExported(store, unreadable)).map((t) => t.id)).toEqual([HIDDEN]);
+    expect(await unreadableExported(store, source)).toEqual([]);
+  });
+
+  it("gives and takes away read access in admin mode", () => {
+    const tx = userPermissionTransaction({ id: HIDDEN, spaceId: SPACE }, id(93), "reader", () => "uuid").transactions[0]!;
+    expect(tx.inSudoMode).toBe(true);
+    expect(tx.operations[0]).toEqual({
+      pointer: { table: "block", id: HIDDEN, spaceId: SPACE },
+      path: ["permissions"],
+      command: "setPermissionItem",
+      args: { type: "user_permission", role: "reader", user_id: id(93) },
+    });
+    expect(userPermissionTransaction({ id: HIDDEN, spaceId: SPACE }, id(93), "none", () => "uuid").transactions[0]!.operations[0]!.args.role).toBe("none");
+  });
+});
+
 describe("integrationAccess", () => {
   const err = (code: string, status: number) =>
     new APIResponseError({ code: code as never, message: code, headers: {} as never, status, rawBodyText: "{}" } as never);
@@ -166,7 +192,13 @@ describe("integrationAccess", () => {
 });
 
 describe("connect grants", () => {
-  const grant = (gid: string, botId = BOT) => ({ id: gid, botId, spaceId: SPACE, admin: false, title: "T", exportedParent: PARENT, grantedAt: "2025-01-01T00:00:00.000Z" });
+  const grant = (gid: string, botId = BOT) => ({ id: gid, kind: "bot" as const, botId, spaceId: SPACE, admin: false, title: "T", exportedParent: PARENT, grantedAt: "2025-01-01T00:00:00.000Z" });
+
+  it("keeps the integration and the user apart on the same page", () => {
+    const g = withGrant(withGrant({ grants: [] }, grant(HIDDEN)), { ...grant(HIDDEN), kind: "user" });
+    expect(g.grants).toHaveLength(2);
+    expect(withoutGrant(g, { id: HIDDEN, botId: BOT, kind: "user" }).grants.map((x) => x.kind)).toEqual(["bot"]);
+  });
 
   it("keeps one record per page and integration, and drops it on revert", () => {
     let g = withGrant({ grants: [] }, grant(HIDDEN));
@@ -186,6 +218,9 @@ describe("connect grants", () => {
     expect((await loadGrants(dir)).grants).toHaveLength(1);
     await writeFile(grantsPath(dir), "{");
     await expect(loadGrants(dir)).rejects.toThrow(/fix it by hand/);
+    // Records written before access for the user was recorded are connections.
+    await writeFile(grantsPath(dir), JSON.stringify({ grants: [{ ...grant(HIDDEN), kind: undefined }] }));
+    expect((await loadGrants(dir)).grants[0]!.kind).toBe("bot");
     await writeFile(grantsPath(dir), "null");
     await expect(loadGrants(dir)).rejects.toThrow(/not a list of connections/);
     await writeFile(grantsPath(dir), JSON.stringify({ grants: [{ id: HIDDEN }] }));

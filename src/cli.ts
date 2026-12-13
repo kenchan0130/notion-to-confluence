@@ -9,7 +9,7 @@ import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
 import { readRefreshIds, removeRefreshIds, writeRefreshIds } from "./notion/update.js";
-import { connectTransaction, hasBot, integrationAccess, planConnections } from "./sharing/connect.js";
+import { connectTransaction, hasBot, integrationAccess, planConnections, readable, unreadableExported, userPermissionTransaction } from "./sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
@@ -504,10 +504,11 @@ program
   .description("find pages and databases under the roots that the integration cannot see, and add it to them (asks you to log in to Notion in a browser)")
   .option("--apply", "add the integration to the listed pages and databases (without it, only lists them)")
   .option("--admin", "also add it to pages your login cannot read, as a Workspace Owner (admin content search); checked with NOTION_TOKEN")
-  .option("--revert", "remove the connections n2c added (out/connect-grants.json) instead; with --apply only")
+  .option("--self", "instead: give your own account read access to exported pages your login cannot read (admin mode), so that sharing-report can show who they are shared with")
+  .option("--revert", "remove the connections and access n2c added (out/connect-grants.json) instead, with --self only your access; changes them with --apply only")
   .option("--bot <id>", "the integration's bot id, when the roots are shared with several")
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
-  .action(async (o: { apply?: boolean; admin?: boolean; revert?: boolean; bot?: string; storeSession?: boolean }) => {
+  .action(async (o: { apply?: boolean; admin?: boolean; self?: boolean; revert?: boolean; bot?: string; storeSession?: boolean }) => {
     const config = await cfg();
     // Read only when something is added or removed: a plain listing does not need it.
     let grants = o.apply ? await loadGrants(config.outDir) : { grants: [] };
@@ -533,28 +534,32 @@ program
 
     if (o.revert) {
       if (!o.apply) grants = await loadGrants(config.outDir);
-      const todo = grants.grants.filter((g) => !o.bot || normalizeNotionId(g.botId) === normalizeNotionId(o.bot));
+      // --self: only the read access given to you; --bot: only that integration's connections.
+      const todo = grants.grants.filter((g) => (o.self ? g.kind === "user" : !o.bot || (g.kind === "bot" && normalizeNotionId(g.botId) === normalizeNotionId(o.bot))));
       if (!todo.length) return log(`connect --revert: nothing recorded in ${grantsPath(config.outDir)}`);
-      for (const g of todo) log(`  ${o.apply ? "removing" : "would remove"}: "${g.title}" (${g.id})${g.admin ? ", admin mode" : ""}`);
+      for (const g of todo) log(`  ${o.apply ? "removing" : "would remove"}: ${g.kind === "user" ? "your read access to" : "the integration from"} "${g.title}" (${g.id})${g.admin ? ", admin mode" : ""}`);
       if (!o.apply) return log(`connect --revert: ${todo.length} connections n2c added; run with --apply to remove them`);
       const s = await openNotionSession({ browser: browserOptions(config), origin: config.sharing.notionOrigin, store: o.storeSession === false ? undefined : credentialStore(), log });
       try {
-        for (const g of todo) {
-          let status: string;
-          try {
-            await s.source.saveTransactions(connectTransaction(g, g.botId, "none", () => crypto.randomUUID(), g.admin));
-            const client = await api();
-            const last: { seen: Awaited<ReturnType<typeof integrationAccess>> } = { seen: "readable" };
-            await settle(async () => (last.seen = await integrationAccess(client, g.id)) !== "readable");
-            status =
-              last.seen === "none"
-                ? "removed"
-                : last.seen === "trashed"
-                  ? "failed: sent, but the integration still reads it, and it is in the Notion trash (restore it and run again, or leave it to be deleted from the trash)"
-                  : "failed: sent, but the integration still reads it (NOTION_TOKEN of another integration, inherited from a parent, or the request did not apply; check it in Notion)";
-          } catch (e) {
-            status = failed(e);
+        const revertOne = async (g: (typeof todo)[number]): Promise<string> => {
+          if (g.kind === "user") {
+            await s.source.saveTransactions(userPermissionTransaction(g, g.botId, "none", () => crypto.randomUUID()));
+            // It could not be read before n2c gave access: it should not be readable again.
+            const gone = await settle(async () => !readable((await s.source.fetch([{ table: "block", id: g.id }]))[0]));
+            return gone ? "removed" : "failed: sent, but your login still reads it (check it in Notion)";
           }
+          await s.source.saveTransactions(connectTransaction(g, g.botId, "none", () => crypto.randomUUID(), g.admin));
+          const client = await api();
+          const last: { seen: Awaited<ReturnType<typeof integrationAccess>> } = { seen: "readable" };
+          await settle(async () => (last.seen = await integrationAccess(client, g.id)) !== "readable");
+          return last.seen === "none"
+            ? "removed"
+            : last.seen === "trashed"
+              ? "failed: sent, but the integration still reads it, and it is in the Notion trash (restore it and run again, or leave it to be deleted from the trash)"
+              : "failed: sent, but the integration still reads it (NOTION_TOKEN of another integration, inherited from a parent, or the request did not apply; check it in Notion)";
+        };
+        for (const g of todo) {
+          const status = await revertOne(g).catch(failed);
           if (status.startsWith("removed")) {
             grants = withoutGrant(grants, g);
             await saveGrants(config.outDir, grants);
@@ -574,6 +579,41 @@ program
       store: o.storeSession === false ? undefined : credentialStore(),
       log,
     });
+    if (o.self) {
+      try {
+        log("connect --self: reading the exported pages and databases in Notion…");
+        const [roots, targets] = [await s.source.fetch(config.notion.rootIds.map((id) => ({ table: "block" as const, id: normalizeNotionId(id) }))), await unreadableExported(store, s.source)];
+        const spaceId = roots.map((r) => r.value.space_id).find((x): x is string => typeof x === "string");
+        if (!targets.length) return log("connect --self: your login reads every exported page and database");
+        if (!o.apply) {
+          for (const t of targets) log(`  would give you read access: ${t.kind} "${t.title}" (${t.id})`);
+          return log(`connect --self: ${targets.length} found; run with --apply to give your account read access to them (admin mode; \`connect --revert --apply\` takes it away)`);
+        }
+        if (!spaceId) throw new Error("cannot tell the workspace id from the roots");
+        const userId = await s.source.currentUserId();
+        for (const t of targets) {
+          let status: string;
+          try {
+            grants = withGrant(grants, { id: t.id, kind: "user", botId: userId, spaceId, admin: true, title: t.title, exportedParent: t.id, grantedAt: new Date().toISOString() });
+            await saveGrants(config.outDir, grants);
+            await s.source.saveTransactions(userPermissionTransaction({ id: t.id, spaceId }, userId, "reader", () => crypto.randomUUID()));
+            const ok = await settle(async () => readable((await s.source.fetch([{ table: "block", id: t.id }]))[0]));
+            status = ok ? "you can read it now" : "failed: your login still cannot read it after the request (check it in Notion)";
+            if (!ok) {
+              grants = withoutGrant(grants, { id: t.id, botId: userId, kind: "user" });
+              await saveGrants(config.outDir, grants);
+            }
+          } catch (e) {
+            status = failed(e);
+          }
+          if (status.startsWith("failed")) process.exitCode = 1;
+          log(`  ${status}: ${t.kind} "${t.title}" (${t.id})`);
+        }
+        return log("connect --self: done; run `sharing-report` to see who they are shared with, then `connect --revert --apply` when you no longer need the access");
+      } finally {
+        await s.close();
+      }
+    }
     try {
       const plan = await planConnections({ store, source: s.source, rootIds: config.notion.rootIds, botId: o.bot, log });
       const rows = plan.targets.map((t) => ({
@@ -596,7 +636,7 @@ program
           if (!row.spaceId) throw new Error("the record has no space id");
           const t = { id: row.id, spaceId: row.spaceId };
           // Recorded first, so that an interrupted run still knows what it may have added.
-          grants = withGrant(grants, { ...t, botId: plan.botId, admin, title: row.title, exportedParent: row.exportedParent, grantedAt: new Date().toISOString() });
+          grants = withGrant(grants, { ...t, kind: "bot", botId: plan.botId, admin, title: row.title, exportedParent: row.exportedParent, grantedAt: new Date().toISOString() });
           await saveGrants(config.outDir, grants);
           await s.source.saveTransactions(connectTransaction(t, plan.botId, plan.role, () => crypto.randomUUID(), admin));
           const client = admin ? await api() : undefined;

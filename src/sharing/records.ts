@@ -113,6 +113,14 @@ export class BrowserRecordSource implements RecordSource {
     await this.post("/api/v3/saveTransactionsFanout", body);
   }
 
+  /** The logged-in Notion user's id (the one `notion_user` record `loadUserContent` returns). */
+  async currentUserId(): Promise<string> {
+    const json = (await this.post("/api/v3/loadUserContent", {})) as { recordMap?: { notion_user?: Record<string, unknown> } } | null;
+    const ids = Object.keys(json?.recordMap?.notion_user ?? {});
+    if (ids.length !== 1) throw new Error(`cannot tell the logged-in Notion user (${ids.length} users in the answer)`);
+    return normalizeNotionId(ids[0]!);
+  }
+
   async fetch(pointers: RecordPointer[]): Promise<NotionRecord[]> {
     const out: NotionRecord[] = [];
     for (let i = 0; i < pointers.length; i += CHUNK) {

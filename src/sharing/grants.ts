@@ -9,10 +9,13 @@ import { normalizeNotionId } from "../notion/ids.js";
  * exactly those away again once the migration is done. A grant is recorded before its request
  * is sent (an interrupted run leaves one that may or may not have been applied; reverting it is
  * harmless either way) and removed once the revert is confirmed. Connections that were there
- * before n2c are never recorded, so they are never removed.
+ * before n2c are never recorded, so they are never removed. `connect --self` records the read
+ * access it gives the logged-in user the same way.
  */
 const GrantSchema = z.object({
   id: z.string().min(1),
+  /** bot: the integration (`botId`); user: the logged-in user's read access (`--self`, `botId` is the user id). */
+  kind: z.enum(["bot", "user"]).default("bot"),
   botId: z.string().min(1),
   spaceId: z.string().min(1),
   /** Added in admin mode (the page cannot be read with the login): removed the same way. */
@@ -53,13 +56,13 @@ export async function saveGrants(outDir: string, grants: Grants): Promise<void> 
   await writeFileAtomic(grantsPath(outDir), JSON.stringify(grants, null, 2) + "\n");
 }
 
-const key = (g: { id: string; botId: string }) => `${normalizeNotionId(g.id)}:${normalizeNotionId(g.botId)}`;
+const key = (g: { id: string; botId: string; kind?: string }) => `${g.kind ?? "bot"}:${normalizeNotionId(g.id)}:${normalizeNotionId(g.botId)}`;
 
 /** Adds a grant, replacing an earlier record of the same page and integration. */
 export function withGrant(grants: Grants, g: Grant): Grants {
   return { grants: [...grants.grants.filter((x) => key(x) !== key(g)), g] };
 }
 
-export function withoutGrant(grants: Grants, g: { id: string; botId: string }): Grants {
+export function withoutGrant(grants: Grants, g: { id: string; botId: string; kind?: "bot" | "user" }): Grants {
   return { grants: grants.grants.filter((x) => key(x) !== key(g)) };
 }
