@@ -160,7 +160,8 @@ export function sharingOf(cache: RecordCache, id: string): Sharing {
     }
     if (cur.table === "space") return result("no permissions found up to the workspace");
     if (cur.table === "block" && perms.length) add(perms.map((p) => named(cache, v, parsePermission(p))), normalizeNotionId(cur.id));
-    // A block with its own sharing ("restricted_permission") does not inherit: only its own
+    // TODO(verify): a block with its own sharing ("restricted_permission") does not inherit (one
+    // live observation: an integration on its parent did not reach it). Only its own
     // entries, and those of its descendants already collected, decide who can open it.
     if (cur.table === "block" && all.some((p) => p.type === "restricted_permission")) {
       from ??= normalizeNotionId(cur.id);
