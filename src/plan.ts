@@ -35,7 +35,11 @@ export interface PlanReport {
 export function buildPlan(store: ExportStore, state: MigrationState, users: UserDirectory, config: Config, linkedStates: MigrationState[] = []): PlanReport {
   const warnings: ConvertWarning[] = [];
   // Objects another space migrated (`linkStates`): links to them resolve at import.
-  const elsewhere = (id: string | undefined) => (id ? linkedStates.map((s) => s.get(normalizeNotionId(id))).find(Boolean) : undefined);
+  // Same rule as the importer: a database there needs its web link (the URL needs the space key).
+  const elsewhere = (id: string | undefined) => {
+    const m = id ? linkedStates.map((s) => s.get(normalizeNotionId(id))).find(Boolean) : undefined;
+    return m && (m.kind !== "database" || m.webui) ? m : undefined;
+  };
   const viewElsewhere = (id: string) => {
     const m = elsewhere(store.linkedViewSource(id));
     return m?.kind === "database" && m.webui ? m : undefined;

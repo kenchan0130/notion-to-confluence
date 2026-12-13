@@ -130,6 +130,24 @@ describe("linked views of a database another space migrated", () => {
     }
   });
 
+  it("warns about a link to a database there without its web link, as import leaves it unresolved", async () => {
+    const { dir, store, state } = await setup(false);
+    try {
+      const D = id(6);
+      const other = await MigrationState.load(join(dir, "other2.json"));
+      other.set(D, { kind: "database", confluenceId: "60" });
+      store.addPage(page(B, "B", [p(rt("db", {}, `https://app.notion.com/p/${D.replaceAll("-", "")}`))]));
+      const config = ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1" } });
+      const warned = (states: MigrationState[]) =>
+        buildPlan(store, state, UserDirectory.fromSources([], undefined, {}), config, states).warnings.filter((w) => w.kind === "unresolved-link" && w.pageId === B);
+      expect(warned([other])).toHaveLength(1);
+      other.update(D, { webui: "/spaces/OTHER/database/60" });
+      expect(warned([other])).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("still warns when no space migrated the source", async () => {
     const { dir, store, state, linkedStates } = await setup(false);
     try {
