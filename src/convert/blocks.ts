@@ -15,7 +15,8 @@ import {
 } from "./adf.js";
 import type { ConvertContext } from "./context.js";
 import { mapLanguage } from "./languages.js";
-import { convertRichText } from "./richtext.js";
+import { convertRichText, DELETED_MARKER } from "./richtext.js";
+import { normalizeNotionId } from "../notion/ids.js";
 import { type BlockContainer, disallowedChildren } from "./schema.js";
 
 type Payload = { rich_text?: RichText[]; color?: string; [k: string]: unknown };
@@ -144,7 +145,12 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       const title = b.type === "link_to_page" ? undefined : String(p.title ?? "");
       const hit = ctx.resolvePage(targetId);
       if (hit) return [paragraph([{ type: "inlineCard", attrs: { url: hit.url } }])];
-      ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `link target not migrated: ${title ?? targetId}` });
+      const target = normalizeNotionId(targetId);
+      if (ctx.deletedTarget?.(target)) {
+        ctx.warn({ blockId: b.id, kind: "deleted-link", message: `link to a page deleted in Notion: ${title ?? targetId}`, targetId: target });
+        return [paragraph([text(`📄 ${title || targetId}${DELETED_MARKER}`)])];
+      }
+      ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `link target not migrated: ${title ?? targetId}`, targetId: target });
       return [paragraph([text(`📄 ${title || targetId}`)])];
     }
     case "unsupported": {

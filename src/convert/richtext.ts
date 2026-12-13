@@ -35,10 +35,10 @@ export function notionIdFromUrl(href: string): string | undefined {
   return isNotionLink ? (extractNotionId(href) ?? undefined) : undefined;
 }
 
-function marksFor(rt: RichText, ctx: ConvertContext): AdfMark[] {
+/** Marks of a text run; `target` is where its link goes (see resolveHref), if it has one. */
+function marksFor(rt: RichText, target: string | undefined): AdfMark[] {
   const a = rt.annotations;
   const marks: AdfMark[] = [];
-  const href = rt.text?.link?.url ?? (rt.type === "text" ? rt.href : null);
   if (a.code) {
     // ADF: `code` may only be combined with `link`.
     marks.push({ type: "code" });
@@ -57,16 +57,27 @@ function marksFor(rt: RichText, ctx: ConvertContext): AdfMark[] {
       }
     }
   }
-  if (href) marks.push(link(resolveHref(href, ctx)));
+  if (target) marks.push(link(target));
   return marks;
 }
 
-function resolveHref(href: string, ctx: ConvertContext): string {
+/** Marker after the text of a link whose Notion target was deleted. */
+export const DELETED_MARKER = " (deleted in Notion)";
+
+/**
+ * Where a text link goes: the migrated page, or the original URL. `undefined` for a link to a
+ * page deleted in Notion: the text stays, without the link.
+ */
+function resolveHref(href: string, ctx: ConvertContext): string | undefined {
   const id = notionIdFromUrl(href);
   if (!id) return href;
   const hit = ctx.resolvePage(id);
   if (hit) return hit.url;
-  ctx.warn({ kind: "unresolved-link", message: `could not resolve Notion link: ${href}` });
+  if (ctx.deletedTarget?.(normalizeNotionId(id))) {
+    ctx.warn({ kind: "deleted-link", message: `link to a page deleted in Notion: ${href}`, targetId: normalizeNotionId(id) });
+    return undefined;
+  }
+  ctx.warn({ kind: "unresolved-link", message: `could not resolve Notion link: ${href}`, targetId: normalizeNotionId(id) });
   return href;
 }
 
@@ -82,12 +93,16 @@ export function convertRichText(rts: RichText[] | undefined, ctx: ConvertContext
       out.push(text(rt.equation.expression, [{ type: "code" }]));
       continue;
     }
+    const href = rt.text?.link?.url ?? (rt.type === "text" ? rt.href : null);
+    const target = href ? resolveHref(href, ctx) : undefined;
+    const marks = marksFor(rt, target);
     // Split on newlines -> hardBreak (ADF text must not contain \n inside paragraphs).
     const parts = rt.plain_text.split("\n");
     parts.forEach((p, i) => {
       if (i > 0) out.push({ type: "hardBreak" });
-      if (p) out.push(text(p, marksFor(rt, ctx)));
+      if (p) out.push(text(p, marks));
     });
+    if (href && target === undefined) out.push(text(DELETED_MARKER));
   }
   return out;
 }
@@ -107,7 +122,11 @@ function convertMention(rt: RichText, ctx: ConvertContext): AdfNode[] {
       const id = normalizeNotionId((m.page ?? m.database)!.id);
       const hit = ctx.resolvePage(id);
       if (hit) return [{ type: "inlineCard", attrs: { url: hit.url } }];
-      ctx.warn({ kind: "unresolved-link", message: `mention of a page outside the migration: ${rt.plain_text} (${id})` });
+      if (ctx.deletedTarget?.(id)) {
+        ctx.warn({ kind: "deleted-link", message: `mention of a page deleted in Notion: ${rt.plain_text} (${id})`, targetId: id });
+        return [text(rt.plain_text), text(DELETED_MARKER)];
+      }
+      ctx.warn({ kind: "unresolved-link", message: `mention of a page outside the migration: ${rt.plain_text} (${id})`, targetId: id });
       return [text(rt.plain_text, rt.href ? [link(rt.href)] : undefined)];
     }
     case "date": {
