@@ -150,6 +150,35 @@ describe("schema safety", () => {
   });
 });
 
+describe("blocks the API reports as unsupported", () => {
+  const PAGE = "00000000-0000-4000-8000-000000000001";
+  const BLOCK = "00000000-0000-4000-8000-000000000002";
+  const unsupported = (blockType: string) => ({ ...block("unsupported", { block_type: blockType }), id: BLOCK });
+
+  it("leaves out copy indicators, which Notion does not show", () => {
+    const c = ctx({ pageId: PAGE });
+    expect(convertPage([p(rt("before")), unsupported("copy_indicator"), p(rt("after"))], c).content.map((n) => n.type)).toEqual(["paragraph", "paragraph"]);
+    expect(c.warnings).toEqual([]);
+  });
+
+  it("puts a note with the real type and a link to the block in Notion", () => {
+    const c = ctx({ pageId: PAGE });
+    const d = convertPage([unsupported("button")], c);
+    expect(d.content[0]).toMatchObject({ type: "panel", attrs: { panelType: "warning" } });
+    const texts = JSON.stringify(d.content[0]);
+    expect(texts).toContain("A Notion button block was here");
+    expect(texts).toContain("https://www.notion.so/00000000000040008000000000000001#00000000000040008000000000000002");
+    expect(c.warnings).toMatchObject([{ kind: "unsupported-block", message: "unsupported block: button", blockId: BLOCK }]);
+  });
+
+  it("uses a paragraph where a panel cannot go", () => {
+    const c = ctx({ pageId: PAGE });
+    const d = convertPage([block("bulleted_list_item", { rich_text: [] }, [unsupported("form")])], c);
+    expect(JSON.stringify(d)).not.toContain('"panel"');
+    expect(JSON.stringify(d)).toContain("A Notion form block was here");
+  });
+});
+
 describe("nesting that ADF does not allow directly", () => {
   const media = (pageId = "page") =>
     ctx({ pageId, resolveMedia: (b) => ({ fileId: `f-${b.id}`, collection: "contentId-1", fileName: "a.pdf" }) });
