@@ -228,7 +228,7 @@ program
     const config = await cfg();
     const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const state = await MigrationState.load(config.statePath);
-    const report = buildPlan(store, state, await loadUsers(config), config);
+    const report = buildPlan(store, state, await loadUsers(config), config, await loadLinkStates(config));
     await mkdir(config.outDir, { recursive: true });
     await writeFile(join(config.outDir, "plan-report.json"), JSON.stringify(report, null, 2));
     console.log(report.tree.join("\n"));
