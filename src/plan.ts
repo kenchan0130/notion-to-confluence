@@ -71,7 +71,7 @@ export function buildPlan(store: ExportStore, state: MigrationState, users: User
         }
         return { url: `planned:${target.id}`, isInline: target.isInline, title: store.databases.get(target.id)?.title };
       },
-      deletedTarget: (notionId) => store.isTrashedTarget(notionId),
+      deletedTarget: (notionId) => store.trashedTarget(notionId),
       linkedView: (notionId) => store.linkedViewLinks(notionId),
       resolveMedia: (b) => (b._localFile ? { fileId: "planned", collection: "planned", fileName: b._localFile } : undefined),
     });

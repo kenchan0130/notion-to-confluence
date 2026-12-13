@@ -31,7 +31,7 @@ export class ExportStore {
   /** Row of a split database -> the part it belongs to. */
   private readonly rowPart = new Map<string, string>();
   /** Link targets found in the Notion trash by `check-links` (see link-targets.ts). */
-  readonly trashedTargets = new Set<string>();
+  readonly trashedTargets = new Map<string, { title?: string }>();
 
   static async load(outDir: string, opts: { splits?: readonly DatabaseSplit[] } = {}): Promise<ExportStore> {
     const p = exportPaths(outDir);
@@ -46,7 +46,7 @@ export class ExportStore {
     }
     s.resolveLinkedViews();
     for (const split of opts.splits ?? []) s.applySplit(split);
-    for (const id of Object.keys((await loadLinkTargets(outDir)).trashed)) s.trashedTargets.add(normalizeNotionId(id));
+    for (const [id, t] of Object.entries((await loadLinkTargets(outDir)).trashed)) s.trashedTargets.set(normalizeNotionId(id), t.title ? { title: t.title } : {});
     return s;
   }
 
@@ -173,9 +173,9 @@ export class ExportStore {
   }
 
   /** A link target that `check-links` found in the Notion trash and that is not in the export. */
-  isTrashedTarget(id: string): boolean {
+  trashedTarget(id: string): { title?: string } | undefined {
     const nid = normalizeNotionId(id);
-    return this.trashedTargets.has(nid) && !this.has(nid);
+    return this.has(nid) ? undefined : this.trashedTargets.get(nid);
   }
 
   /**

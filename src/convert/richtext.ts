@@ -84,7 +84,12 @@ function resolveHref(href: string, ctx: ConvertContext): string | undefined {
 /** Convert Notion rich text to ADF inline nodes. */
 export function convertRichText(rts: RichText[] | undefined, ctx: ConvertContext): AdfNode[] {
   const out: AdfNode[] = [];
-  for (const rt of rts ?? []) {
+  const list = rts ?? [];
+  const hrefOf = (rt: RichText | undefined) => (rt && rt.type === "text" ? (rt.text?.link?.url ?? rt.href ?? null) : null);
+  // A link to a deleted page whose text Notion split into runs (formatting changed inside it):
+  // the marker goes once, after the last run of it that has text.
+  let deletedText = false;
+  for (const [index, rt] of list.entries()) {
     if (rt.type === "mention" && rt.mention) {
       out.push(...convertMention(rt, ctx));
       continue;
@@ -93,7 +98,7 @@ export function convertRichText(rts: RichText[] | undefined, ctx: ConvertContext
       out.push(text(rt.equation.expression, [{ type: "code" }]));
       continue;
     }
-    const href = rt.text?.link?.url ?? (rt.type === "text" ? rt.href : null);
+    const href = hrefOf(rt);
     const target = href ? resolveHref(href, ctx) : undefined;
     const marks = marksFor(rt, target);
     // Split on newlines -> hardBreak (ADF text must not contain \n inside paragraphs).
@@ -102,7 +107,11 @@ export function convertRichText(rts: RichText[] | undefined, ctx: ConvertContext
       if (i > 0) out.push({ type: "hardBreak" });
       if (p) out.push(text(p, marks));
     });
-    if (href && target === undefined) out.push(text(DELETED_MARKER));
+    if (href && target === undefined) {
+      deletedText ||= rt.plain_text.trim() !== "";
+      if (hrefOf(list[index + 1]) !== href && deletedText) out.push(text(DELETED_MARKER));
+      if (hrefOf(list[index + 1]) !== href) deletedText = false;
+    }
   }
   return out;
 }

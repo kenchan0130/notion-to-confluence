@@ -41,7 +41,7 @@ export interface ConvertContext {
    * Whether a Notion page or database that is not migrated was found deleted (in the trash) in
    * Notion. Links to it then keep their text without the link, marked as deleted.
    */
-  deletedTarget?(notionId: string): boolean;
+  deletedTarget?(notionId: string): { title?: string } | undefined;
   /** Downloaded file -> uploaded attachment. */
   resolveMedia(block: ExportedBlock): ResolvedMedia | undefined;
   warn(w: Omit<ConvertWarning, "pageId">): void;

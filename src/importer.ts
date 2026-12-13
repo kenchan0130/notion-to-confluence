@@ -567,7 +567,7 @@ export class Importer {
       resolveDatabase: (notionId) => record(notionId, this.resolveDatabaseEmbed(notionId)),
       // Recorded among the links, so that a body is written again when a target is found deleted.
       deletedTarget: (notionId) => {
-        const deleted = this.d.store.isTrashedTarget(notionId);
+        const deleted = this.d.store.trashedTarget(notionId);
         if (deleted) links?.set(normalizeNotionId(notionId), "deleted in Notion");
         return deleted;
       },

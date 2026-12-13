@@ -85,7 +85,7 @@ describe("page bodies written again for their links", () => {
   it("writes a body again once a page it links to is found deleted in Notion, then not again", async () => {
     const { state, toWrite, store } = await setup({ linkTo: X });
     expect(await toWrite()).toBe(0);
-    store.trashedTargets.add(X);
+    store.trashedTargets.set(X, {});
     expect(await toWrite()).toBe(1);
     state.update(A, { linksResolved: linksKey(new Map([[X, "deleted in Notion"]])) });
     expect(await toWrite()).toBe(0);

@@ -146,9 +146,12 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
       const hit = ctx.resolvePage(targetId);
       if (hit) return [paragraph([{ type: "inlineCard", attrs: { url: hit.url } }])];
       const target = normalizeNotionId(targetId);
-      if (ctx.deletedTarget?.(target)) {
-        ctx.warn({ blockId: b.id, kind: "deleted-link", message: `link to a page deleted in Notion: ${title ?? targetId}`, targetId: target });
-        return [paragraph([text(`📄 ${title || targetId}${DELETED_MARKER}`)])];
+      const deleted = ctx.deletedTarget?.(target);
+      if (deleted) {
+        // A link_to_page block has no title of its own; check-links recorded the page's.
+        const name = title || deleted.title || "Untitled";
+        ctx.warn({ blockId: b.id, kind: "deleted-link", message: `link to a page deleted in Notion: ${name} (${target})`, targetId: target });
+        return [paragraph([text(`📄 ${name}${DELETED_MARKER}`)])];
       }
       ctx.warn({ blockId: b.id, kind: "unresolved-link", message: `link target not migrated: ${title ?? targetId}`, targetId: target });
       return [paragraph([text(`📄 ${title || targetId}`)])];
