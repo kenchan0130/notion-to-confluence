@@ -228,22 +228,26 @@ export function connectTransaction(t: { id: string; spaceId: string }, botId: st
 export { hasBot };
 
 /**
- * Whether the integration can read a page or database, asked through the public API with its
- * token: the only check for a page the logged-in user cannot read (admin mode).
+ * What the integration can see of a page or database, asked through the public API with its
+ * token: the only check for a page the logged-in user cannot read (admin mode). `trashed`: it
+ * reads it, but the page or database is in the trash (the API answers for those regardless of
+ * the connection, so the connection cannot be told from it).
  */
-export async function integrationCanRead(notion: Pick<Client, "pages" | "databases">, id: string): Promise<boolean> {
-  const missing = (e: unknown) => e instanceof APIResponseError && (e.code === "object_not_found" || e.code === "validation_error");
+export async function integrationAccess(notion: Pick<Client, "pages" | "databases">, id: string): Promise<"readable" | "trashed" | "none"> {
+  const of = (o: unknown): "trashed" | "readable" => {
+    const r = o as { in_trash?: boolean; archived?: boolean };
+    return r.in_trash || r.archived ? "trashed" : "readable";
+  };
   try {
-    await notion.pages.retrieve({ page_id: id });
-    return true;
+    return of(await notion.pages.retrieve({ page_id: id }));
   } catch (e) {
-    if (!missing(e)) throw e;
+    // validation_error: the id is a database, not a page.
+    if (!(e instanceof APIResponseError && (e.code === "object_not_found" || e.code === "validation_error"))) throw e;
   }
   try {
-    await notion.databases.retrieve({ database_id: id });
-    return true;
+    return of(await notion.databases.retrieve({ database_id: id }));
   } catch (e) {
-    if (!missing(e)) throw e;
-    return false;
+    if (e instanceof APIResponseError && e.code === "object_not_found") return "none";
+    throw e;
   }
 }

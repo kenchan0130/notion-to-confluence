@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedPage } from "../src/notion/model.js";
-import { connectTransaction, integrationOf, planConnections } from "../src/sharing/connect.js";
+import { APIResponseError } from "@notionhq/client";
+import { connectTransaction, integrationAccess, integrationOf, planConnections } from "../src/sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "../src/sharing/grants.js";
 import type { NotionRecord, RecordPointer, RecordSource } from "../src/sharing/records.js";
 
@@ -142,6 +143,28 @@ describe("connect", () => {
   });
 });
 
+describe("integrationAccess", () => {
+  const err = (code: string, status: number) =>
+    new APIResponseError({ code: code as never, message: code, headers: {} as never, status, rawBodyText: "{}" } as never);
+  const client = (page: () => unknown, database: () => unknown) =>
+    ({ pages: { retrieve: async () => page() }, databases: { retrieve: async () => database() } }) as never;
+  const fail = (e: Error) => () => {
+    throw e;
+  };
+
+  it("tells readable, trashed and unseen pages and databases apart", async () => {
+    expect(await integrationAccess(client(() => ({ in_trash: false }), fail(err("object_not_found", 404))), HIDDEN)).toBe("readable");
+    expect(await integrationAccess(client(() => ({ in_trash: true }), fail(err("object_not_found", 404))), HIDDEN)).toBe("trashed");
+    expect(await integrationAccess(client(fail(err("validation_error", 400)), () => ({ archived: false })), HIDDEN)).toBe("readable");
+    expect(await integrationAccess(client(fail(err("object_not_found", 404)), fail(err("object_not_found", 404))), HIDDEN)).toBe("none");
+  });
+
+  it("does not read other errors as no access", async () => {
+    await expect(integrationAccess(client(fail(err("object_not_found", 404)), fail(err("validation_error", 400))), HIDDEN)).rejects.toThrow();
+    await expect(integrationAccess(client(fail(err("unauthorized", 401)), () => ({})), HIDDEN)).rejects.toThrow();
+  });
+});
+
 describe("connect grants", () => {
   const grant = (gid: string, botId = BOT) => ({ id: gid, botId, spaceId: SPACE, admin: false, title: "T", exportedParent: PARENT, grantedAt: "2025-01-01T00:00:00.000Z" });
 
@@ -163,5 +186,9 @@ describe("connect grants", () => {
     expect((await loadGrants(dir)).grants).toHaveLength(1);
     await writeFile(grantsPath(dir), "{");
     await expect(loadGrants(dir)).rejects.toThrow(/fix it by hand/);
+    await writeFile(grantsPath(dir), "null");
+    await expect(loadGrants(dir)).rejects.toThrow(/not a list of connections/);
+    await writeFile(grantsPath(dir), JSON.stringify({ grants: [{ id: HIDDEN }] }));
+    await expect(loadGrants(dir)).rejects.toThrow(/not a list of connections/);
   });
 });

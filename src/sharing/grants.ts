@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import writeFileAtomic from "write-file-atomic";
+import { z } from "zod";
 import { normalizeNotionId } from "../notion/ids.js";
 
 /**
@@ -10,20 +11,20 @@ import { normalizeNotionId } from "../notion/ids.js";
  * harmless either way) and removed once the revert is confirmed. Connections that were there
  * before n2c are never recorded, so they are never removed.
  */
-export interface Grant {
-  id: string;
-  botId: string;
-  spaceId: string;
+const GrantSchema = z.object({
+  id: z.string().min(1),
+  botId: z.string().min(1),
+  spaceId: z.string().min(1),
   /** Added in admin mode (the page cannot be read with the login): removed the same way. */
-  admin: boolean;
-  title: string;
-  exportedParent: string;
-  grantedAt: string;
-}
+  admin: z.boolean(),
+  title: z.string(),
+  exportedParent: z.string(),
+  grantedAt: z.string(),
+});
+const GrantsSchema = z.object({ grants: z.array(GrantSchema) });
 
-export interface Grants {
-  grants: Grant[];
-}
+export type Grant = z.infer<typeof GrantSchema>;
+export type Grants = z.infer<typeof GrantsSchema>;
 
 export const grantsPath = (outDir: string) => join(outDir, "connect-grants.json");
 
@@ -36,13 +37,16 @@ export async function loadGrants(outDir: string): Promise<Grants> {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return { grants: [] };
     throw e;
   }
+  // This file is the only record of what to undo: never treat a broken one as empty.
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as Partial<Grants>;
-    return { grants: Array.isArray(parsed.grants) ? parsed.grants : [] };
+    parsed = JSON.parse(raw);
   } catch (e) {
-    // This file is the only record of what to undo: never treat a broken one as empty.
     throw new Error(`${path} is not valid JSON (${e instanceof Error ? e.message : String(e)}); fix it by hand, it lists the connections to remove`);
   }
+  const r = GrantsSchema.safeParse(parsed);
+  if (!r.success) throw new Error(`${path} is not a list of connections (${r.error.issues[0]?.message ?? "invalid"}); fix it by hand, it lists the connections to remove`);
+  return r.data;
 }
 
 export async function saveGrants(outDir: string, grants: Grants): Promise<void> {

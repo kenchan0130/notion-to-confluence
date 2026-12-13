@@ -9,7 +9,7 @@ import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
 import { readRefreshIds, removeRefreshIds, writeRefreshIds } from "./notion/update.js";
-import { connectTransaction, hasBot, integrationCanRead, planConnections } from "./sharing/connect.js";
+import { connectTransaction, hasBot, integrationAccess, planConnections } from "./sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
@@ -509,8 +509,8 @@ program
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .action(async (o: { apply?: boolean; admin?: boolean; revert?: boolean; bot?: string; storeSession?: boolean }) => {
     const config = await cfg();
-    await mkdir(config.outDir, { recursive: true });
-    let grants = await loadGrants(config.outDir);
+    // Read only when something is added or removed: a plain listing does not need it.
+    let grants = o.apply ? await loadGrants(config.outDir) : { grants: [] };
     // The public API with the integration's own token: the check for pages the login cannot read.
     let notion: ReturnType<typeof createNotionClient> | undefined;
     const api = async () =>
@@ -532,6 +532,7 @@ program
     const failed = (e: unknown) => `failed: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`;
 
     if (o.revert) {
+      if (!o.apply) grants = await loadGrants(config.outDir);
       const todo = grants.grants.filter((g) => !o.bot || normalizeNotionId(g.botId) === normalizeNotionId(o.bot));
       if (!todo.length) return log(`connect --revert: nothing recorded in ${grantsPath(config.outDir)}`);
       for (const g of todo) log(`  ${o.apply ? "removing" : "would remove"}: "${g.title}" (${g.id})${g.admin ? ", admin mode" : ""}`);
@@ -543,13 +544,18 @@ program
           try {
             await s.source.saveTransactions(connectTransaction(g, g.botId, "none", () => crypto.randomUUID(), g.admin));
             const client = await api();
-            status = (await settle(async () => !(await integrationCanRead(client, g.id))))
-              ? "removed"
-              : "failed: the integration can still read it (inherited from a parent, or the request did not apply; check it in Notion)";
+            const last: { seen: Awaited<ReturnType<typeof integrationAccess>> } = { seen: "readable" };
+            await settle(async () => (last.seen = await integrationAccess(client, g.id)) !== "readable");
+            status =
+              last.seen === "none"
+                ? "removed"
+                : last.seen === "trashed"
+                  ? "removed (sent; it is in the Notion trash, where the API cannot show the connection)"
+                  : "failed: sent, but the integration still reads it (NOTION_TOKEN of another integration, inherited from a parent, or the request did not apply; check it in Notion)";
           } catch (e) {
             status = failed(e);
           }
-          if (status === "removed") {
+          if (status.startsWith("removed")) {
             grants = withoutGrant(grants, g);
             await saveGrants(config.outDir, grants);
           } else process.exitCode = 1;
@@ -595,14 +601,24 @@ program
           await s.source.saveTransactions(connectTransaction(t, plan.botId, plan.role, () => crypto.randomUUID(), admin));
           const client = admin ? await api() : undefined;
           const ok = await settle(async () =>
-            client ? integrationCanRead(client, row.id) : hasBot((await s.source.fetch([{ table: "block", id: row.id }]))[0], plan.botId),
+            client ? (await integrationAccess(client, row.id)) !== "none" : hasBot((await s.source.fetch([{ table: "block", id: row.id }]))[0], plan.botId),
           );
-          row.status = ok ? "connected" : "failed: the integration does not see it after the request (check it in Notion)";
+          row.status = ok
+            ? "connected"
+            : admin
+              ? "failed: the integration does not see it after the request (a deleted block, or NOTION_TOKEN of another integration; check it in Notion)"
+              : "failed: the integration does not see it after the request (check it in Notion)";
+          // Seen not to apply: nothing to take away later. One whose request threw stays recorded.
+          if (!ok) {
+            grants = withoutGrant(grants, { id: row.id, botId: plan.botId });
+            await saveGrants(config.outDir, grants);
+          }
         } catch (e) {
           row.status = failed(e);
         }
         if (row.status.startsWith("failed")) process.exitCode = 1;
       }
+      await mkdir(config.outDir, { recursive: true });
       await writeFile(join(config.outDir, "connect-report.json"), JSON.stringify({ botId: plan.botId, targets: rows }, null, 2));
       for (const r of rows) log(`  ${r.status}: ${r.type} "${r.title}" (${r.id}) under ${r.exportedParent}${r.reason === "restricted-inside" ? ", own sharing inside another hidden page" : ""}`);
       // Their parents' stored bodies do not list them: the next export --update reads those again.
