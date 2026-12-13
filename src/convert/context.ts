@@ -4,8 +4,10 @@ export interface ConvertWarning {
   /** Notion page being converted. */
   pageId: string;
   blockId?: string;
-  kind: "unsupported-block" | "degraded-nesting" | "unmapped-user" | "unresolved-link" | "unresolved-file" | "other";
+  kind: "unsupported-block" | "degraded-nesting" | "unmapped-user" | "unresolved-link" | "deleted-link" | "unresolved-file" | "other";
   message: string;
+  /** For `unresolved-link` and `deleted-link`: the Notion id the link points to. */
+  targetId?: string;
 }
 
 export interface ResolvedMedia {
@@ -35,6 +37,11 @@ export interface ConvertContext {
    * when known. Used to tell readers what was there and how to reach it.
    */
   linkedView?(notionId: string): { notionUrl: string; sourceNotionUrl?: string; sourceExported?: boolean } | undefined;
+  /**
+   * Whether a Notion page or database that is not migrated was found deleted (in the trash) in
+   * Notion. Links to it then keep their text without the link, marked as deleted.
+   */
+  deletedTarget?(notionId: string): { title?: string } | undefined;
   /** Downloaded file -> uploaded attachment. */
   resolveMedia(block: ExportedBlock): ResolvedMedia | undefined;
   warn(w: Omit<ConvertWarning, "pageId">): void;

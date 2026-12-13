@@ -565,6 +565,12 @@ export class Importer {
       resolveUser: (id, name) => users.resolve(id, name),
       resolvePage: (notionId) => record(notionId, this.resolvePageUrl(notionId)),
       resolveDatabase: (notionId) => record(notionId, this.resolveDatabaseEmbed(notionId)),
+      // Recorded among the links, so that a body is written again when a target is found deleted.
+      deletedTarget: (notionId) => {
+        const deleted = this.d.store.trashedTarget(notionId);
+        if (deleted) links?.set(normalizeNotionId(notionId), "deleted in Notion");
+        return deleted;
+      },
       linkedView: (notionId) => this.d.store.linkedViewLinks(notionId),
       resolveMedia: (block: ExportedBlock) => {
         if (!block._localFile) return undefined;

@@ -246,6 +246,7 @@ Content properties cannot be searched with CQL: that needs an index schema, whic
 npm run n2c -- roots             # top-level pages shared with the connection; --write sets notion.rootIds
 npm run n2c -- export            # --resume skips what is already exported; --update re-exports only changes
 npm run n2c -- resolve-views     # linked views whose source the API does not name (log in to Notion in the browser)
+npm run n2c -- check-links       # links to Notion pages in the trash, marked as deleted instead (log in to Notion in the browser)
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
 npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them
@@ -282,7 +283,8 @@ After the first migration, `export --update` re-reads only what changed in Notio
 - New pages, databases and rows are added. Databases are always re-read for their row lists.
 - Objects that are gone (deleted, archived, moved out of the roots, or no longer shared with the integration) are listed in `out/notion/update-report.json` and their files moved to `out/notion/removed/`. Nothing is deleted in Confluence: review the report and remove or archive those pages by hand.
 - `import` then rewrites the bodies whose Notion edit time changed (renaming pages renamed in Notion; database titles are not renamed), adds the new objects and rows, and repairs changed database values.
-- `import` also rewrites a body when one of its links or mentions now goes somewhere else, for example to a page migrated since (added to `rootIds`, one that failed before, or one in another space listed in `linkStates`). Links to Notion pages are recognized on `www.notion.so`, `app.notion.com`, `www.notion.com` and `*.notion.site`, and as `/<id>` paths. A state file written before n2c recorded where links went has no record of it: the first `import` with such a state rewrites, once, every body with a link to a migrated page or database (a child page counts).
+- Links and mentions that resolve nowhere stay Notion links, and `plan` lists them as `unresolved-link`. `n2c check-links` reads their targets through the Notion web app (same login as `sharing-report`) and records those in the trash in `out/notion/link-targets.json`; from then on such a link keeps its text, loses the link and is followed by "(deleted in Notion)", and `plan` counts it as `deleted-link`. Only a trashed record counts (the page itself, or a page above it): a target the login cannot read (not shared with it, or deleted for good) stays a Notion link. Run it again after a restore: a target found again is no longer marked, and a page migrated since always wins.
+- `import` also rewrites a body when one of its links or mentions now goes somewhere else (or its target is found deleted), for example to a page migrated since (added to `rootIds`, one that failed before, or one in another space listed in `linkStates`). Links to Notion pages are recognized on `www.notion.so`, `app.notion.com`, `www.notion.com` and `*.notion.site`, and as `/<id>` paths. A state file written before n2c recorded where links went has no record of it: the first `import` with such a state rewrites, once, every body with a link to a migrated page or database (a child page counts).
 
 Main `import` options:
 

@@ -66,7 +66,7 @@ describe("page bodies written again for their links", () => {
     };
     // B is written and has no links of its own.
     const markB = () => state.set(B, { kind: "page", confluenceId: "20", ...written, notionTitle: "B", bodyHash: bodyHash(b) });
-    return { state, toWrite, markB, dir };
+    return { state, toWrite, markB, dir, store };
   };
 
   it("leaves a body whose links still go nowhere new", async () => {
@@ -79,6 +79,15 @@ describe("page bodies written again for their links", () => {
     markB();
     expect(await toWrite()).toBe(1);
     state.update(A, { linksResolved: linksKey(new Map([[B, "https://example.atlassian.net/wiki/pages/20"]])) });
+    expect(await toWrite()).toBe(0);
+  });
+
+  it("writes a body again once a page it links to is found deleted in Notion, then not again", async () => {
+    const { state, toWrite, store } = await setup({ linkTo: X });
+    expect(await toWrite()).toBe(0);
+    store.trashedTargets.set(X, {});
+    expect(await toWrite()).toBe(1);
+    state.update(A, { linksResolved: linksKey(new Map([[X, "deleted in Notion"]])) });
     expect(await toWrite()).toBe(0);
   });
 

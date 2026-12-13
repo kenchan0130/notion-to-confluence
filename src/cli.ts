@@ -12,6 +12,7 @@ import { readRefreshIds, removeRefreshIds, writeRefreshIds } from "./notion/upda
 import { connectTransaction, hasBot, planConnections } from "./sharing/connect.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
+import { applyLinkCheck, checkLinkTargets, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
 import writeFileAtomic from "write-file-atomic";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
@@ -459,6 +460,41 @@ program
       if (r.unresolved.length) process.exitCode = 1;
     } finally {
       await close();
+    }
+  });
+
+program
+  .command("check-links")
+  .description("find links to Notion pages that are deleted (in the trash), so they are marked instead of left as Notion links (asks you to log in to Notion in a browser)")
+  .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
+  .action(async (o: { storeSession?: boolean }) => {
+    const config = await cfg();
+    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
+    const state = await MigrationState.load(config.statePath);
+    // The links plan cannot resolve, and those already found deleted (one may be restored).
+    const report = buildPlan(store, state, await loadUsers(config), config, await loadLinkStates(config));
+    const ids = [...new Set(report.warnings.filter((w) => (w.kind === "unresolved-link" || w.kind === "deleted-link") && w.targetId).map((w) => w.targetId!))];
+    if (!ids.length) {
+      log("check-links: every Notion link resolves; nothing to check");
+      return;
+    }
+    const s = await openNotionSession({
+      browser: browserOptions(config),
+      origin: config.sharing.notionOrigin,
+      store: o.storeSession === false ? undefined : credentialStore(),
+      log,
+    });
+    try {
+      log(`check-links: reading ${ids.length} link targets in Notion`);
+      const check = await checkLinkTargets(s.source, ids);
+      await saveLinkTargets(config.outDir, applyLinkCheck(await loadLinkTargets(config.outDir), check, new Date().toISOString()));
+      for (const t of check.trashed) log(`  in the trash: ${t.title ?? "Untitled"} (${t.id})`);
+      log(
+        `check-links: ${check.trashed.length} in the trash, ${check.live.length} not deleted, ${check.unreadable.length} not readable with this login (left as Notion links); written to ${linkTargetsPath(config.outDir)}`,
+      );
+      if (check.trashed.length) log("run `plan` to see them as deleted-link, and `import` to write the pages that link to them again");
+    } finally {
+      await s.close();
     }
   });
 
