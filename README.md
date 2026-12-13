@@ -249,7 +249,7 @@ npm run n2c -- resolve-views     # linked views whose source the API does not na
 npm run n2c -- check-links       # links to Notion pages in the trash, marked as deleted instead (log in to Notion in the browser)
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
-npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them
+npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them, --admin also to those your login cannot read, --revert removes what it added
 npm run n2c -- import --dry-run
 npm run n2c -- import            # --force rewrites bodies even if Notion did not change
 npm run n2c -- verify
@@ -264,12 +264,16 @@ npm run n2c -- connect            # list them (out/connect-report.json); changes
 npm run n2c -- connect --apply    # add the connection to the listed ones
 npm run n2c -- export --update    # reads their parents again
 npm run n2c -- import
+# when the migration is done:
+npm run n2c -- connect --revert --apply   # remove the connections n2c added
 ```
 
 - It opens a browser window on Notion like `sharing-report` (same stored login), reads each exported page through the web app, and walks everything in their `content` that the export does not have, nested in toggles and columns too. It lists the pages and databases there with their own sharing (which do not inherit the connection), at any depth. One without its own sharing already inherits the connection and was only created since the export: it is listed as such, not changed. Deleted ones are skipped.
 - The connection to add is the one every root is shared with, with the capabilities it has there; when the roots are shared with several, pick one with `--bot <id>` (the id is in the error).
 - `--apply` adds it as the logged-in user, through the request the app itself sends (recorded from the app, 2026-12-12), reads the page again to confirm, and reports each one; one failure does not stop the others. Unlike the menu, it does not change the page's last edited time.
 - Adding the connection does not change the parent's last edited time, so `export --update` would keep the parent's old body. `connect` writes the parents to `out/notion/refresh.json`, and the next `export --update` reads them again; those it could not reach stay in the file for the run after. `export --update --refresh <id...>` does the same for pages you name.
+- A page shared so narrowly that your login cannot read it either is listed as `unreadable` (type and title unknown) with "needs --admin". A Workspace Owner can add the connection to it with `connect --admin --apply`: the request is sent in admin mode, as **Settings → Content search** sends its permission changes (recorded from the app, 2026-12-13), and the result is checked through the public API with `NOTION_TOKEN`, since the login still cannot read the page. You still do not see its content, and nobody gets access but the connection.
+- Every connection `--apply` adds is recorded in `out/connect-grants.json` before its request is sent. `connect --revert` lists them and `connect --revert --apply` removes exactly those (in admin mode where they were added so), checks through the public API that the connection no longer reads each one, and drops the record of those removed. Connections that were there before n2c are not recorded and not removed. Run it when the migration, and any later `export --update`, is done; deleting the connection itself removes all of its access at once too. TODO(verify): the removal request (`role: "none"`) has not been seen in the app.
 - Only what lies under the roots is touched. Rows of a database with their own sharing are not found (they are in no page's content). Links and mentions to pages outside the roots stay as they are; share those yourself if they should be migrated.
 - It writes Notion permissions: read the list before `--apply`, and set the Confluence `restrictions` for those pages first, since they are usually limited on purpose.
 
@@ -430,7 +434,8 @@ Before an object counts as failed, `export` retries what may pass on a second tr
 | `export --update` | Run `export --update` again. Pages fetched before the stop count as unchanged; the report and `notion/removed/` are only written at the end. |
 | `import` | Run `import` again. Progress is saved after each step (state file, written atomically): created objects are found again, a stub page or an empty database left by a create that was cut off is taken over, bodies and database values are compared and written again only when needed. |
 | `sharing-report`, `verify`, `release-restrictions` | Run again; they change nothing that a repeat would break. |
-| `connect --apply` | Run again: pages that already have the connection are skipped. |
+| `connect --apply` | Run again: pages that already have the connection are skipped (in admin mode, pages your login cannot read are sent again; it does no harm). |
+| `connect --revert --apply` | Run again: removed connections are no longer recorded; the rest are tried again. |
 
 Two gaps remain: a footer comment posted just before the stop, and not recorded yet, is posted again; and an `import` stopped inside the Confluence database UI may leave a placeholder entry, which the next run removes.
 

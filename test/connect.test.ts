@@ -1,7 +1,11 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ExportStore } from "../src/export-store.js";
 import type { ExportedPage } from "../src/notion/model.js";
 import { connectTransaction, integrationOf, planConnections } from "../src/sharing/connect.js";
+import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "../src/sharing/grants.js";
 import type { NotionRecord, RecordPointer, RecordSource } from "../src/sharing/records.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -15,6 +19,8 @@ const DELETED = id(7);
 const NEW_PAGE = id(8); // created after the export, inherits the connection
 const HIDDEN_COLUMN = id(9); // a block the export lacks, holding a restricted page
 const IN_COLUMN = id(10);
+const UNREADABLE = id(12); // shared with a few people, not with the logged-in user
+const UNREADABLE_EMPTY = id(13); // the same, answered as an empty record
 const SPACE = id(90);
 const BOT = id(91);
 const OTHER_BOT = id(92);
@@ -47,12 +53,14 @@ class FakeSource implements RecordSource {
 }
 
 const setup = (hiddenPermissions: unknown[]) => {
+  // Roots carry the workspace id; a page that cannot be read does not.
   const store = new ExportStore();
   store.addPage(page(ROOT, [{ id: PARENT, type: "child_page" }]));
   store.addPage(page(PARENT, [{ id: TOGGLE, type: "toggle", has_children: true, _children: [] }]));
   const source = new FakeSource([
     block(ROOT, { type: "page", content: [PARENT], permissions: [bot(BOT), bot(OTHER_BOT)] }),
-    block(PARENT, { type: "page", content: [TOGGLE, DELETED, NEW_PAGE, HIDDEN_COLUMN] }),
+    block(PARENT, { type: "page", content: [TOGGLE, DELETED, NEW_PAGE, HIDDEN_COLUMN, UNREADABLE, UNREADABLE_EMPTY] }),
+    { table: "block", id: UNREADABLE_EMPTY, value: { role: "none" } },
     block(NEW_PAGE, { type: "page", properties: { title: [["New"]] } }),
     block(HIDDEN_COLUMN, { type: "column_list", content: [IN_COLUMN] }),
     block(IN_COLUMN, { type: "collection_view_page", collection_id: id(11), permissions: [{ type: "restricted_permission" }] }),
@@ -78,7 +86,11 @@ describe("connect", () => {
       [INNER_RESTRICTED, "Own sharing", "restricted-inside", PARENT, false],
       [NEW_PAGE, "New", "not-exported", PARENT, false],
       [IN_COLUMN, "Ledger", "restricted-inside", PARENT, false],
+      [UNREADABLE, "(cannot be read with your login)", "unreadable", PARENT, false],
+      [UNREADABLE_EMPTY, "(cannot be read with your login)", "unreadable", PARENT, false],
     ]);
+    // The space of a page that cannot be read is the roots' workspace.
+    expect(plan.targets.find((t) => t.id === UNREADABLE)?.spaceId).toBe(SPACE);
   });
 
   it("marks a page that already has the integration", async () => {
@@ -118,5 +130,38 @@ describe("connect", () => {
         },
       ],
     });
+  });
+
+  it("sends admin-mode changes and removals the way the admin content search does", () => {
+    const body = connectTransaction({ id: HIDDEN, spaceId: SPACE }, BOT, "none", () => "uuid", true);
+    const tx = body.transactions[0]!;
+    expect(tx.inSudoMode).toBe(true);
+    expect(tx.debug.userAction).toBe("n2c.connect.revert");
+    expect(tx.operations[0]!.args).toMatchObject({ type: "bot_permission", bot_id: BOT, role: "none" });
+    expect(connectTransaction({ id: HIDDEN, spaceId: SPACE }, BOT, ROLE, () => "uuid").transactions[0]).not.toHaveProperty("inSudoMode");
+  });
+});
+
+describe("connect grants", () => {
+  const grant = (gid: string, botId = BOT) => ({ id: gid, botId, spaceId: SPACE, admin: false, title: "T", exportedParent: PARENT, grantedAt: "2025-01-01T00:00:00.000Z" });
+
+  it("keeps one record per page and integration, and drops it on revert", () => {
+    let g = withGrant({ grants: [] }, grant(HIDDEN));
+    g = withGrant(g, { ...grant(HIDDEN), admin: true });
+    g = withGrant(g, grant(HIDDEN, OTHER_BOT));
+    expect(g.grants.map((x) => [x.id, x.botId, x.admin])).toEqual([
+      [HIDDEN, BOT, true],
+      [HIDDEN, OTHER_BOT, false],
+    ]);
+    expect(withoutGrant(g, { id: HIDDEN.replaceAll("-", ""), botId: BOT }).grants.map((x) => x.botId)).toEqual([OTHER_BOT]);
+  });
+
+  it("reads a missing file as empty and refuses a broken one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "n2c-grants-"));
+    expect(await loadGrants(dir)).toEqual({ grants: [] });
+    await saveGrants(dir, { grants: [grant(HIDDEN)] });
+    expect((await loadGrants(dir)).grants).toHaveLength(1);
+    await writeFile(grantsPath(dir), "{");
+    await expect(loadGrants(dir)).rejects.toThrow(/fix it by hand/);
   });
 });
