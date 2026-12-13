@@ -273,16 +273,18 @@ export async function integrationAccess(notion: Pick<Client, "pages" | "database
     const r = o as { in_trash?: boolean; archived?: boolean };
     return r.in_trash || r.archived ? "trashed" : "readable";
   };
+  // Not shared with the integration: not found, or refused as restricted.
+  const unseen = (e: unknown) => e instanceof APIResponseError && (e.code === "object_not_found" || e.code === "restricted_resource");
   try {
     return of(await notion.pages.retrieve({ page_id: id }));
   } catch (e) {
     // validation_error: the id is a database, not a page.
-    if (!(e instanceof APIResponseError && (e.code === "object_not_found" || e.code === "validation_error"))) throw e;
+    if (!(unseen(e) || (e instanceof APIResponseError && e.code === "validation_error"))) throw e;
   }
   try {
     return of(await notion.databases.retrieve({ database_id: id }));
   } catch (e) {
-    if (e instanceof APIResponseError && e.code === "object_not_found") return "none";
+    if (unseen(e)) return "none";
     throw e;
   }
 }

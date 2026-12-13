@@ -505,7 +505,7 @@ program
   .option("--apply", "add the integration to the listed pages and databases (without it, only lists them)")
   .option("--admin", "also add it to pages your login cannot read, as a Workspace Owner (admin content search); checked with NOTION_TOKEN")
   .option("--self", "instead: give your own account read access to exported pages your login cannot read (admin mode), so that sharing-report can show who they are shared with")
-  .option("--revert", "remove the connections and access n2c added (out/connect-grants.json) instead, with --self only your access; changes them with --apply only")
+  .option("--revert", "remove the connections n2c added (out/connect-grants.json) instead, or with --self the read access it gave you; changes them with --apply only")
   .option("--bot <id>", "the integration's bot id, when the roots are shared with several")
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .action(async (o: { apply?: boolean; admin?: boolean; self?: boolean; revert?: boolean; bot?: string; storeSession?: boolean }) => {
@@ -534,8 +534,9 @@ program
 
     if (o.revert) {
       if (!o.apply) grants = await loadGrants(config.outDir);
-      // --self: only the read access given to you; --bot: only that integration's connections.
-      const todo = grants.grants.filter((g) => (o.self ? g.kind === "user" : !o.bot || (g.kind === "bot" && normalizeNotionId(g.botId) === normalizeNotionId(o.bot))));
+      // The integration's connections, or with --self the read access given to you: each is
+      // taken away on its own (sharing-report may still need your access after the import).
+      const todo = grants.grants.filter((g) => (o.self ? g.kind === "user" : g.kind === "bot" && (!o.bot || normalizeNotionId(g.botId) === normalizeNotionId(o.bot))));
       if (!todo.length) return log(`connect --revert: nothing recorded in ${grantsPath(config.outDir)}`);
       for (const g of todo) log(`  ${o.apply ? "removing" : "would remove"}: ${g.kind === "user" ? "your read access to" : "the integration from"} "${g.title}" (${g.id})${g.admin ? ", admin mode" : ""}`);
       if (!o.apply) return log(`connect --revert: ${todo.length} connections n2c added; run with --apply to remove them`);
@@ -587,7 +588,7 @@ program
         if (!targets.length) return log("connect --self: your login reads every exported page and database");
         if (!o.apply) {
           for (const t of targets) log(`  would give you read access: ${t.kind} "${t.title}" (${t.id})`);
-          return log(`connect --self: ${targets.length} found; run with --apply to give your account read access to them (admin mode; \`connect --revert --apply\` takes it away)`);
+          return log(`connect --self: ${targets.length} found; run with --apply to give your account read access to them (admin mode; \`connect --revert --self --apply\` takes it away)`);
         }
         if (!spaceId) throw new Error("cannot tell the workspace id from the roots");
         const userId = await s.source.currentUserId();
@@ -598,18 +599,15 @@ program
             await saveGrants(config.outDir, grants);
             await s.source.saveTransactions(userPermissionTransaction({ id: t.id, spaceId }, userId, "reader", () => crypto.randomUUID()));
             const ok = await settle(async () => readable((await s.source.fetch([{ table: "block", id: t.id }]))[0]));
-            status = ok ? "you can read it now" : "failed: your login still cannot read it after the request (check it in Notion)";
-            if (!ok) {
-              grants = withoutGrant(grants, { id: t.id, botId: userId, kind: "user" });
-              await saveGrants(config.outDir, grants);
-            }
+            // Not seen yet stays recorded: it may land later, and `--revert --self` then covers it.
+            status = ok ? "you can read it now" : "failed: your login cannot read it yet after the request (a deleted page, or a slow update; run again to check)";
           } catch (e) {
             status = failed(e);
           }
           if (status.startsWith("failed")) process.exitCode = 1;
           log(`  ${status}: ${t.kind} "${t.title}" (${t.id})`);
         }
-        return log("connect --self: done; run `sharing-report` to see who they are shared with, then `connect --revert --apply` when you no longer need the access");
+        return log("connect --self: done; run `sharing-report` to see who they are shared with, then `connect --revert --self --apply` when you no longer need the access");
       } finally {
         await s.close();
       }
@@ -635,24 +633,28 @@ program
         try {
           if (!row.spaceId) throw new Error("the record has no space id");
           const t = { id: row.id, spaceId: row.spaceId };
+          const client = admin ? await api() : undefined;
+          // A page the login cannot read may have the integration already (added by hand): that
+          // one is not n2c's to record, or to take away later.
+          const before = client ? await integrationAccess(client, row.id) : "none";
+          if (before !== "none") {
+            row.status = before === "trashed" ? "in the Notion trash (not exported; left as it is)" : "already connected";
+            continue;
+          }
           // Recorded first, so that an interrupted run still knows what it may have added.
           grants = withGrant(grants, { ...t, kind: "bot", botId: plan.botId, admin, title: row.title, exportedParent: row.exportedParent, grantedAt: new Date().toISOString() });
           await saveGrants(config.outDir, grants);
           await s.source.saveTransactions(connectTransaction(t, plan.botId, plan.role, () => crypto.randomUUID(), admin));
-          const client = admin ? await api() : undefined;
           const ok = await settle(async () =>
-            client ? (await integrationAccess(client, row.id)) !== "none" : hasBot((await s.source.fetch([{ table: "block", id: row.id }]))[0], plan.botId),
+            client ? (await integrationAccess(client, row.id)) === "readable" : hasBot((await s.source.fetch([{ table: "block", id: row.id }]))[0], plan.botId),
           );
+          // Not seen yet is not proof it did not apply (it may land later): the grant stays
+          // recorded, so that `--revert` still covers it.
           row.status = ok
             ? "connected"
             : admin
-              ? "failed: the integration does not see it after the request (a deleted block, or NOTION_TOKEN of another integration; check it in Notion)"
-              : "failed: the integration does not see it after the request (check it in Notion)";
-          // Seen not to apply: nothing to take away later. One whose request threw stays recorded.
-          if (!ok) {
-            grants = withoutGrant(grants, { id: row.id, botId: plan.botId });
-            await saveGrants(config.outDir, grants);
-          }
+              ? "failed: the integration does not see it yet after the request (a deleted block, a slow update, or NOTION_TOKEN of another integration; run again to check)"
+              : "failed: the integration is not on it yet after the request (run again to check)";
         } catch (e) {
           row.status = failed(e);
         }

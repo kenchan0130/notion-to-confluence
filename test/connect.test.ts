@@ -183,6 +183,7 @@ describe("integrationAccess", () => {
     expect(await integrationAccess(client(() => ({ in_trash: true }), fail(err("object_not_found", 404))), HIDDEN)).toBe("trashed");
     expect(await integrationAccess(client(fail(err("validation_error", 400)), () => ({ archived: false })), HIDDEN)).toBe("readable");
     expect(await integrationAccess(client(fail(err("object_not_found", 404)), fail(err("object_not_found", 404))), HIDDEN)).toBe("none");
+    expect(await integrationAccess(client(fail(err("restricted_resource", 403)), fail(err("restricted_resource", 403))), HIDDEN)).toBe("none");
   });
 
   it("does not read other errors as no access", async () => {
