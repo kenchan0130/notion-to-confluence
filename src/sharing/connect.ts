@@ -230,8 +230,7 @@ export { hasBot };
 /**
  * What the integration can see of a page or database, asked through the public API with its
  * token: the only check for a page the logged-in user cannot read (admin mode). `trashed`: it
- * reads it, but the page or database is in the trash (the API answers for those regardless of
- * the connection, so the connection cannot be told from it).
+ * reads it, and the page or database is in the trash.
  */
 export async function integrationAccess(notion: Pick<Client, "pages" | "databases">, id: string): Promise<"readable" | "trashed" | "none"> {
   const of = (o: unknown): "trashed" | "readable" => {

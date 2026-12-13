@@ -550,7 +550,7 @@ program
               last.seen === "none"
                 ? "removed"
                 : last.seen === "trashed"
-                  ? "removed (sent; it is in the Notion trash, where the API cannot show the connection)"
+                  ? "failed: sent, but the integration still reads it, and it is in the Notion trash (restore it and run again, or leave it to be deleted from the trash)"
                   : "failed: sent, but the integration still reads it (NOTION_TOKEN of another integration, inherited from a parent, or the request did not apply; check it in Notion)";
           } catch (e) {
             status = failed(e);
