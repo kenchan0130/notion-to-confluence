@@ -80,6 +80,18 @@ describe("database titles", () => {
     expect([...t.get(id(1))!].length).toBe(80);
   });
 
+  it("count emoji as two, so a cut title fits however Confluence counts", async () => {
+    const { fitTitle, objectBaseTitle } = await import("../src/titles.js");
+    const t = fitTitle("😀".repeat(50), " (89abcdef)", 60);
+    expect(t.length).toBeLessThanOrEqual(60);
+    expect(t.endsWith(" (89abcdef)")).toBe(true);
+    // A long, unique database title is cut, not taken for a repeat.
+    const s = new ExportStore();
+    s.addPage(page(1, "P", { type: "workspace" }));
+    s.addDatabase(db(10, "d".repeat(80), 1));
+    expect(planTitles(s).get(id(10))).toBe(objectBaseTitle({ title: "d".repeat(80), kind: "database" }));
+  });
+
   it("are tried within 60 characters when the title is taken", async () => {
     const { titleCandidates } = await import("../src/importer.js");
     const long = "x".repeat(100);

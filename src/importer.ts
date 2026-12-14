@@ -10,7 +10,7 @@ import { convertRichText } from "./convert/richtext.js";
 import { isRowWithoutDatabase, rowPropertiesPrefix } from "./convert/properties.js";
 import type { AuthorStrategy } from "./authors.js";
 import type { DatabaseWriter } from "./databases.js";
-import { baseTitle, fitTitle, MAX_TITLE, maxTitle, planTitles } from "./titles.js";
+import { fitTitle, MAX_TITLE, maxTitle, objectBaseTitle, planTitles } from "./titles.js";
 import { nearestRule } from "./rules.js";
 import type { SpaceRouter } from "./spaces.js";
 import type { ExportStore } from "./export-store.js";
@@ -175,7 +175,7 @@ export class Importer {
       const parentId = this.parentConfluenceId(obj);
       const spaceId = this.d.spaces.spaceIdFor(obj.id);
       if (opts.dryRun) {
-        const renamed = this.titleOf(obj) !== baseTitle(obj.title) ? ` (Notion title "${obj.title}" is used more than once)` : "";
+        const renamed = this.titleOf(obj) !== objectBaseTitle(obj) ? ` (Notion title "${obj.title}" is used more than once)` : "";
         log(`[dry-run] create ${obj.kind} "${this.titleOf(obj)}"${renamed} under ${this.describeDryRunParent(obj, parentId)}`);
         return;
       }
@@ -790,9 +790,11 @@ export class Importer {
    * Removes the migration account from the restrictions applied by this tool (after the migration).
    * Skips anything that would end up with no one listed, because an empty restriction means "open".
    */
-  async releaseRestrictions(): Promise<{ released: number; skipped: number }> {
+  async releaseRestrictions(): Promise<{ released: number; skipped: number; viewOnly: number }> {
     let released = 0;
     let skipped = 0;
+    /** Released with a view restriction and no edit restriction: no one listed can edit them. */
+    let viewOnly = 0;
     for (const [notionId, m] of this.d.state.entries()) {
       if (!this.d.store.has(notionId)) {
         // Gone from the export (e.g. moved to notion/removed/): its place in the tree, and so its
@@ -809,13 +811,19 @@ export class Importer {
         this.d.log(`kept the migration account on ${m.confluenceId} (no one else is listed for ${notionId})`);
         continue;
       }
-      if (m.kind === "database") await this.d.databases.setPermissions(m.confluenceId, rule);
-      else await this.d.client.setRestrictions(m.confluenceId, rule);
+      // A read-only rule had an edit restriction naming the migration account (applyRestrictions):
+      // say "no edit restriction" outright rather than leave it out, in case an endpoint keeps
+      // what a request does not mention. TODO(verify): whether the page and database endpoints
+      // replace the whole set either way.
+      const sent = rule.read && !rule.update ? { ...rule, update: { users: [], groups: [] } } : rule;
+      if (m.kind === "database") await this.d.databases.setPermissions(m.confluenceId, sent);
+      else await this.d.client.setRestrictions(m.confluenceId, sent);
+      if (rule.read && !rule.update) viewOnly++;
       this.d.state.update(notionId, { restrictionsApplied: JSON.stringify(rule), restrictionsReleased: true });
       await this.d.state.save();
       released++;
     }
-    return { released, skipped };
+    return { released, skipped, viewOnly };
   }
 
   /** Labels make migrated content findable: CQL `label = "notion-<id>"` or `label = "from-notion"`. */
@@ -844,8 +852,9 @@ export class Importer {
     // have to read and write these pages and databases. A rule that restricts only viewing still
     // gets an edit restriction naming the account: on Confluence Cloud a page restricted for
     // viewing with no edit restriction cannot be edited even by those listed as viewers (seen on
-    // a live site, 2026-12-14: bodies 404, attachments 403). `release-restrictions` sets the rule
-    // as it is, which drops it again.
+    // a live site, 2026-12-14: bodies 404, attachments 403; the permission check said read yes,
+    // update no). `release-restrictions` drops it again. TODO(verify): that the edit restriction
+    // lets the bodies be written, and that databases behave the same way.
     const self = await this.d.client.currentAccountId();
     const withSelf = (s?: { users: string[]; groups: string[] }) => s && { ...s, users: [...new Set([...s.users, self])] };
     const r = { read: withSelf(rule.read), update: withSelf(rule.update ?? (rule.read ? { users: [], groups: [] } : undefined)) };

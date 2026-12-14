@@ -18,10 +18,24 @@ export function baseTitle(title: string): string {
 }
 
 export function fitTitle(base: string, suffix = "", max = MAX_TITLE): string {
-  const room = max - [...suffix].length;
-  const chars = [...base];
-  return (chars.length > room ? chars.slice(0, room).join("").trimEnd() : base) + suffix;
+  // Pages count characters (code points), as titles already migrated were cut. The tighter
+  // database limit counts UTF-16 units, the larger count for emoji and other astral characters,
+  // so a cut title fits however Confluence counts it. Never split a character.
+  const size = (s: string) => (max === MAX_TITLE ? [...s].length : s.length);
+  const room = max - size(suffix);
+  if (size(base) <= room) return base + suffix;
+  const kept: string[] = [];
+  let used = 0;
+  for (const c of base) {
+    if (used + size(c) > room) break;
+    kept.push(c);
+    used += size(c);
+  }
+  return kept.join("").trimEnd() + suffix;
 }
+
+/** An object's own title as planned before telling repeats apart: cleaned and within its limit. */
+export const objectBaseTitle = (o: { title: string; kind: string }) => fitTitle(baseTitle(o.title), "", maxTitle(o.kind));
 
 /**
  * Notion allows the same title many times; Confluence allows a title once per space, for pages
@@ -36,7 +50,7 @@ export function fitTitle(base: string, suffix = "", max = MAX_TITLE): string {
  */
 export function planTitles(store: ExportStore, spaceOf: (notionId: string) => string = () => ""): Map<string, string> {
   const ordered = store.topologicalOrder();
-  const base = (o: { title: string; kind: string }) => fitTitle(baseTitle(o.title), "", maxTitle(o.kind));
+  const base = objectBaseTitle;
   // Titles only have to be unique within one space.
   let space = "";
   const key = (t: string) => `${space}\u0000${t.toLowerCase()}`;

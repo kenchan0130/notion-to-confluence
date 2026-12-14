@@ -372,8 +372,8 @@ describe("re-runs after review fixes", () => {
     const h = await harness();
     const first = await h.run();
     await first.importer.releaseRestrictions();
-    // Released: the rule as written, without the migration account's edit restriction.
-    expect([...h.fake.restrictions.values()][0]).toEqual({ read: { users: ["acc"], groups: [] }, update: undefined });
+    // Released: the rule as written, and "no edit restriction" said outright.
+    expect([...h.fake.restrictions.values()][0]).toEqual({ read: { users: ["acc"], groups: [] }, update: { users: [], groups: [] } });
     const before = h.fake.calls.filter((c) => c.startsWith("restrict:")).length;
     await h.run(); // nothing changed in Notion
     expect(h.fake.calls.filter((c) => c.startsWith("restrict:")).length).toBe(before);
