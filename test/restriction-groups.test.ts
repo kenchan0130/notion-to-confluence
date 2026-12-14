@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ConfluenceClient } from "../src/confluence/client.js";
 import { isGroupId, resolveRestrictionGroups, restrictionGroupNames } from "../src/restriction-groups.js";
 
 const ID_A = "00000000-0000-4000-8000-0000000000a1";
@@ -49,5 +50,31 @@ describe("restriction groups", () => {
   it("does not ask Confluence when there are no names", async () => {
     const onlyIds = { restrictions: [{ notionIds: [PAGE], ownerOnly: false, read: { users: [], groups: [ID_A] } }] };
     expect(await resolveRestrictionGroups(onlyIds, async () => { throw new Error("asked"); })).toBe(onlyIds);
+  });
+});
+
+describe("ConfluenceClient.groupIdByName", () => {
+  const client = (pages: unknown[], urls: string[] = []) => {
+    let i = 0;
+    return new ConfluenceClient("https://example.atlassian.net", "me@example.com", "token", {
+      log: () => undefined,
+      fetch: async (input: RequestInfo | URL) => {
+        urls.push(String(input instanceof Request ? input.url : input));
+        return new Response(JSON.stringify(pages[i++] ?? { results: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+  };
+
+  it("takes only the exact name from the picker's partial matches", async () => {
+    const urls: string[] = [];
+    const c = client([{ results: [{ id: ID_A, name: "example-directors-emp" }, { id: ID_B, name: "Example-Directors" }] }], urls);
+    expect(await c.groupIdByName("example-directors")).toBe(ID_B);
+    expect(urls[0]).toContain("/wiki/rest/api/group/picker?query=example-directors");
+  });
+
+  it("reads further pages, and answers undefined when nothing matches", async () => {
+    const full = { results: Array.from({ length: 200 }, (_, n) => ({ id: `id-${n}`, name: `example-directors-${n}` })) };
+    expect(await client([full, { results: [{ id: ID_A, name: "example-directors" }] }]).groupIdByName("example-directors")).toBe(ID_A);
+    expect(await client([{ results: [{ id: ID_A, name: "example-directors-emp" }] }]).groupIdByName("example-directors")).toBeUndefined();
   });
 });
