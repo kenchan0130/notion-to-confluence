@@ -194,13 +194,14 @@ describe("page bodies whose connection broke", () => {
       let retrying = false;
       (imp as unknown as { writeBody(o: ExportedPage): Promise<void> }).writeBody = async (o) => {
         calls.push(o.title);
+        const first = calls.filter((t) => t === o.title).length === 1;
+        if (!first) retrying = true;
         running++;
         if (retrying && running > 1) parallelInRetry++;
         await new Promise((r) => setTimeout(r, 5));
         running--;
         if (o.title === "B") throw new Error("Request failed: 500");
-        if (calls.filter((t) => t === o.title).length === 1) throw broken;
-        retrying = true;
+        if (first) throw broken;
       };
       await imp.pass2({});
       const failures = (imp as unknown as { failures: Array<{ title: string }> }).failures;
@@ -210,6 +211,7 @@ describe("page bodies whose connection broke", () => {
       expect(calls.filter((t) => t === "B")).toHaveLength(1);
       expect(parallelInRetry).toBe(0);
       expect(logs).toContain("  writing 2 bodies again, one at a time (the connection broke while they were written)");
+      expect(logs.some((l) => /page "A": the connection broke while writing it \(fetch failed\)/.test(l))).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
