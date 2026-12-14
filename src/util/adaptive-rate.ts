@@ -37,10 +37,19 @@ export class AdaptiveRate {
     else if (status < 500) this.rate = Math.min(this.maxPerSecond, this.rate + this.recoverPerSecond);
   }
 
-  /** A fetch that waits for a slot and feeds back the status. */
-  wrap(fetchFn: typeof fetch): typeof fetch {
+  /**
+   * A fetch that waits for a slot and feeds back the status. `attemptTimeoutMs` limits the
+   * request from its slot on: the wait for the slot can be long when many callers poll at once
+   * (seen: over a minute while verifying 170 databases), and must not count.
+   */
+  wrap(fetchFn: typeof fetch, opts: { attemptTimeoutMs?: number } = {}): typeof fetch {
     return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       await this.wait();
+      if (opts.attemptTimeoutMs !== undefined) {
+        // Given in init, the signal replaces the Request's own, so it includes it.
+        const own = [input instanceof Request ? input.signal : undefined, init?.signal].filter((x): x is AbortSignal => !!x);
+        init = { ...init, signal: AbortSignal.any([...own, AbortSignal.timeout(opts.attemptTimeoutMs)]) };
+      }
       const res = await fetchFn(input, init);
       this.observe(res.status);
       return res;
