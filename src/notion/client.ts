@@ -35,9 +35,9 @@ export function createNotionClient(opts: {
   networkGate?: NetworkGate;
   log?: (message: string) => void;
   /**
-   * Also drop the SDK's warning for "not shared with the integration" (object_not_found,
-   * restricted_resource): for callers that ask whether the integration sees an id, where that
-   * answer is expected and reported by the caller.
+   * Also drop the SDK's warning for "not shared with the integration" (object_not_found): for
+   * callers that ask whether the integration sees an id, where that answer is expected and
+   * reported by the caller.
    */
   quietNotShared?: boolean;
 }): Client {
@@ -56,7 +56,7 @@ export function createNotionClient(opts: {
     fetch: throttledFetch,
     timeoutMs: sdkTimeoutMs(networkMaxWaitMs),
     retry: { maxRetries: 8 },
-    logger: quietTypeProbeLogger((level, message, extraInfo) => console.error(`@notionhq/client ${level}: ${message}`, extraInfo), {
+    logger: quietExpectedErrorsLogger((level, message, extraInfo) => console.error(`@notionhq/client ${level}: ${message}`, extraInfo), {
       notShared: opts.quietNotShared ?? false,
     }),
   });
@@ -180,14 +180,15 @@ export function isTransientNotionError(e: unknown): boolean {
 /**
  * Root ids may be pages or databases; the exporter probes with pages.retrieve first.
  * Drop the SDK's warning for that expected "is a database, not a page" failure, and with
- * `notShared` for "not shared with the integration" too.
+ * `notShared` for "not shared with the integration" (object_not_found) too. restricted_resource
+ * still prints: it also means a capability the integration lacks.
  */
-export function quietTypeProbeLogger(inner: Logger, opts: { notShared?: boolean } = {}): Logger {
+export function quietExpectedErrorsLogger(inner: Logger, opts: { notShared?: boolean } = {}): Logger {
   return (level, message, extraInfo) => {
     const msg = String((extraInfo as { message?: unknown }).message ?? "");
     const code = (extraInfo as { code?: unknown }).code;
     if (code === "validation_error" && /is a (database|page), not a (page|database)/.test(msg)) return;
-    if (opts.notShared && (code === "object_not_found" || code === "restricted_resource")) return;
+    if (opts.notShared && code === "object_not_found") return;
     inner(level, message, extraInfo);
   };
 }
