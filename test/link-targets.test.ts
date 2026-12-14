@@ -63,6 +63,9 @@ describe("check-links", () => {
         [id(5)]: { id: id(5), alive: true, parent_table: "block", parent_id: id(6), properties: { title: [["Child"]] } },
         [id(6)]: { id: id(6), alive: false },
         [id(7)]: { id: id(7), alive: true, parent_table: "block", parent_id: id(8) },
+        // What Notion answers for a page this login may not open.
+        [HIDDEN]: { role: "none" },
+        [id(8)]: { role: "none" },
       },
       collection: { [DB]: { id: DB, alive: false, name: [["Old DB"]] } },
     });
@@ -75,6 +78,13 @@ describe("check-links", () => {
     // A target restored since the last check is no longer marked.
     const before = { trashed: { [LIVE]: { checkedAt: "earlier" }, [HIDDEN]: { checkedAt: "earlier" } } };
     expect(Object.keys(applyLinkCheck(before, check, "now").trashed).sort()).toEqual([TRASHED, HIDDEN, DB, id(5)].sort());
+  });
+
+  it("asks the integration about targets the login cannot read", async () => {
+    const source = new FakeSource({ block: { [HIDDEN]: { role: "none" } } });
+    const seen: Record<string, "readable" | "trashed" | "none"> = { [HIDDEN]: "trashed", [id(5)]: "readable", [id(7)]: "none" };
+    const check = await checkLinkTargets(source, [HIDDEN, id(5), id(7)], async (x) => seen[x]!);
+    expect(check).toEqual({ trashed: [{ id: HIDDEN }], live: [id(5)], unreadable: [id(7)] });
   });
 
   it("is read with the export, and a target in the export is never taken as deleted", async () => {
