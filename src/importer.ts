@@ -10,7 +10,7 @@ import { convertRichText } from "./convert/richtext.js";
 import { isRowWithoutDatabase, rowPropertiesPrefix } from "./convert/properties.js";
 import type { AuthorStrategy } from "./authors.js";
 import type { DatabaseWriter } from "./databases.js";
-import { baseTitle, fitTitle, planTitles } from "./titles.js";
+import { baseTitle, fitTitle, MAX_TITLE, maxTitle, planTitles } from "./titles.js";
 import { nearestRule } from "./rules.js";
 import type { SpaceRouter } from "./spaces.js";
 import type { ExportStore } from "./export-store.js";
@@ -417,6 +417,7 @@ export class Importer {
         adoptedId = await adopt(title);
         return adoptedId !== undefined;
       },
+      maxTitle(obj.kind),
     ).catch((e) => {
       if (e instanceof AdoptSignal) return undefined;
       throw e;
@@ -840,10 +841,14 @@ export class Importer {
       this.regranted.add(notionId);
     }
     // Keep the migration account in every restriction: later passes, re-runs and verify still
-    // have to read and write these pages and databases.
+    // have to read and write these pages and databases. A rule that restricts only viewing still
+    // gets an edit restriction naming the account: on Confluence Cloud a page restricted for
+    // viewing with no edit restriction cannot be edited even by those listed as viewers (seen on
+    // a live site, 2026-12-14: bodies 404, attachments 403). `release-restrictions` sets the rule
+    // as it is, which drops it again.
     const self = await this.d.client.currentAccountId();
     const withSelf = (s?: { users: string[]; groups: string[] }) => s && { ...s, users: [...new Set([...s.users, self])] };
-    const r = { read: withSelf(rule.read), update: withSelf(rule.update) };
+    const r = { read: withSelf(rule.read), update: withSelf(rule.update ?? (rule.read ? { users: [], groups: [] } : undefined)) };
     const applied = JSON.stringify(r);
     if (this.d.state.get(notionId)?.restrictionsApplied === applied && !this.d.state.get(notionId)?.restrictionsReleased) return;
     if (kind === "page") await this.d.client.setRestrictions(confluenceId, r);
@@ -872,9 +877,9 @@ class AdoptSignal extends Error {}
  * workspace often share their leading characters.
  */
 /** The titles withUniqueTitle tries, in order: an object holding any of them is up to date. */
-export function titleCandidates(title: string, notionId: string): string[] {
+export function titleCandidates(title: string, notionId: string, max = MAX_TITLE): string[] {
   const compact = notionId.replaceAll("-", "");
-  return [fitTitle(title), fitTitle(title, ` (${compact.slice(-8)})`), fitTitle(title, ` (${compact})`)];
+  return [fitTitle(title, "", max), fitTitle(title, ` (${compact.slice(-8)})`, max), fitTitle(title, ` (${compact})`, max)];
 }
 
 export async function withUniqueTitle<T>(
@@ -882,8 +887,9 @@ export async function withUniqueTitle<T>(
   notionId: string,
   create: (title: string) => Promise<T>,
   adopt?: (title: string) => Promise<boolean>,
+  max = MAX_TITLE,
 ): Promise<T> {
-  const candidates = titleCandidates(title, notionId);
+  const candidates = titleCandidates(title, notionId, max);
   for (const [i, candidate] of candidates.entries()) {
     try {
       return await create(candidate);

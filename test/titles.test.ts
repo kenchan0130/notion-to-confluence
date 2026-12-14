@@ -65,6 +65,29 @@ describe("planTitles", () => {
   });
 });
 
+describe("database titles", () => {
+  it("keep within 60 characters, repeats and parent titles included", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "親".repeat(80), { type: "workspace" }));
+    s.addDatabase(db(10, "New database (" + "長".repeat(70) + ")", 1));
+    s.addDatabase(db(11, "New database (" + "長".repeat(70) + ")", 1));
+    s.addDatabase(db(12, "New database (" + "長".repeat(70) + ")", 1));
+    const t = planTitles(s);
+    const dbs = [10, 11, 12].map((n) => t.get(id(n))!);
+    expect(dbs.every((x) => [...x].length <= 60)).toBe(true);
+    expect(new Set(dbs.map((x) => x.toLowerCase())).size).toBe(3);
+    // Pages keep the 255-character limit.
+    expect([...t.get(id(1))!].length).toBe(80);
+  });
+
+  it("are tried within 60 characters when the title is taken", async () => {
+    const { titleCandidates } = await import("../src/importer.js");
+    const long = "x".repeat(100);
+    expect(titleCandidates(long, id(1), 60).every((c) => [...c].length <= 60)).toBe(true);
+    expect(titleCandidates(long, id(1))[0]).toBe(long);
+  });
+});
+
 describe("fitTitle", () => {
   it("keeps titles within 255 characters, suffix included", async () => {
     const { fitTitle } = await import("../src/titles.js");
