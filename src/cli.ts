@@ -27,6 +27,7 @@ import { PublicApiDatabaseWriter } from "./databases.js";
 import { Importer } from "./importer.js";
 import { SpaceRouter } from "./spaces.js";
 import { verify } from "./verify.js";
+import { resolveRestrictionGroups } from "./restriction-groups.js";
 import { createCredentialStore } from "./auth/credential-store.js";
 import { deleteSession } from "./auth/session-store.js";
 import { assertLoggedIn, hostOf, interactiveLogin, requireSession } from "./browser/auth.js";
@@ -249,11 +250,13 @@ program
   .option("--concurrency <n>", "number of databases processed in parallel", positiveInt)
   .option("--headed", "show the browser (debugging)")
   .action(async (o: { dryRun?: boolean; force?: boolean; skipDbContent?: boolean; browser?: string; concurrency?: number; headed?: boolean }) => {
-    const config = await cfg();
-    const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
+    const raw = await cfg();
+    const store = await ExportStore.load(raw.outDir, { splits: raw.databaseSplits });
     const stale = store.staleExportProblem();
     if (stale) throw new Error(stale);
-    const client = await confluenceClient(config);
+    const client = await confluenceClient(raw);
+    // Group names in the restriction rules become ids before anything is written.
+    const config = await resolveRestrictionGroups(raw, (name) => client.groupIdByName(name));
     const state = await MigrationState.load(config.statePath);
     const linkedStates = await loadLinkStates(config);
     const spaces = new SpaceRouter(config, store);
@@ -405,8 +408,9 @@ program
   .command("release-restrictions")
   .description("after the migration: remove the migration account from the restrictions this tool applied")
   .action(async () => {
-    const config = await cfg();
-    const client = await confluenceClient(config);
+    const raw = await cfg();
+    const client = await confluenceClient(raw);
+    const config = await resolveRestrictionGroups(raw, (name) => client.groupIdByName(name));
     const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const state = await MigrationState.load(config.statePath);
     const spaces = new SpaceRouter(config, store);

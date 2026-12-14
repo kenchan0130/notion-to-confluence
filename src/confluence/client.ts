@@ -297,6 +297,17 @@ export class ConfluenceClient {
     return this.selfId;
   }
 
+  /** Id of the Confluence group with exactly this name, or undefined when there is none. */
+  async groupIdByName(name: string): Promise<string | undefined> {
+    try {
+      const g = await this.http.get("wiki/rest/api/group/by-name", { searchParams: { name } }).json<{ id?: string; name?: string }>();
+      return g.name === name ? g.id : undefined;
+    } catch (e) {
+      if (errorStatus(e) === 404) return undefined;
+      throw e;
+    }
+  }
+
   /** Current page in a space with exactly this title (the v2 title filter is exact and not index-based). */
   async findPageByTitle(spaceId: string, title: string): Promise<string | undefined> {
     const r = await this.call("find page by title", () =>
