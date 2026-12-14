@@ -244,7 +244,7 @@ export async function unreadableExported(store: ExportStore, source: RecordSourc
 /**
  * Gives a user access to a page, as the admin content search does when a Workspace Owner adds
  * someone (recorded 2026-12-13; the app also sends an `invite_id`, left out here). `role: "none"`
- * takes it away again. TODO(verify): sent without `invite_id`, and the removal.
+ * takes it away again. Both seen to work on a live site without `invite_id` (2026-12-14).
  */
 export function userPermissionTransaction(t: { id: string; spaceId: string }, userId: string, role: "reader" | "none", newId: () => string) {
   return {
