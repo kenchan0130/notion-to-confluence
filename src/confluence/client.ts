@@ -155,8 +155,9 @@ export class ConfluenceClient {
     this.v2Once = createV2Client({ ...config, retry: { maxAttempts: 1 } });
     this.http = ky.create({
       baseUrl,
-      // The per-attempt timeout is applied by the gate, so that it does not run while waiting.
-      fetch: gate.wrap(rated, { attemptTimeoutMs: 60_000 }),
+      // The per-attempt timeout starts at the request's slot: it runs neither while the gate waits
+      // for the network nor while the request waits for its turn.
+      fetch: gate.wrap(this.rate.wrap(opts.fetch ?? fetch, { attemptTimeoutMs: 60_000 })),
       headers: { Authorization: `Basic ${Buffer.from(`${email}:${apiToken}`).toString("base64")}`, Accept: "application/json" },
       retry: {
         limit: 8,

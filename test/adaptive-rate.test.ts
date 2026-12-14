@@ -24,4 +24,23 @@ describe("AdaptiveRate", () => {
     await Promise.all([r.wait(), r.wait(), r.wait()]);
     expect(slept).toEqual([250, 500]);
   });
+
+  it("starts the attempt timeout at the request's slot, not while it waits for it", async () => {
+    const r = new AdaptiveRate(10); // a slot every 100 ms
+    const inner = (async (_input: unknown, init?: RequestInit) => {
+      if (init?.signal?.aborted) throw init.signal.reason;
+      return new Response("{}");
+    }) as typeof fetch;
+    const f = r.wrap(inner, { attemptTimeoutMs: 400 });
+    // The last waits about 1.1 s for its slot, far past the timeout.
+    const res = await Promise.all(Array.from({ length: 12 }, () => f("https://example.com/")));
+    expect(res.every((x) => x.status === 200)).toBe(true);
+  });
+
+  it("cuts off an attempt that takes longer than the timeout", async () => {
+    const r = new AdaptiveRate(10);
+    const hang = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
+    await expect(r.wrap(hang, { attemptTimeoutMs: 20 })("https://example.com/")).rejects.toThrow(/timeout/i);
+  });
 });

@@ -342,13 +342,6 @@ export class DatabaseUi {
     if (await isEditing(cell)) throw new Error("could not leave the cell editor to select the cell");
   }
 
-  /** True when some rendered row shows a value in any cell. */
-  async hasNonBlankRow(): Promise<boolean> {
-    return this.frame
-      .locator(GRID.row)
-      .evaluateAll((rows, cellSel) => rows.some((r) => [...r.querySelectorAll(cellSel)].some((c) => (c.textContent ?? "").trim() !== "")), GRID.cell);
-  }
-
   /**
    * Paste an HTML table with its top-left cell at `cell`. No system clipboard: a paste event
    * carrying the HTML is dispatched to the selected cell, which the grid handles like a real

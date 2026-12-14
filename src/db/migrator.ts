@@ -420,9 +420,13 @@ export class DatabaseMigrator {
     const pending = job.rows.filter((r) => !index.has(r.id));
     const resolvers = this.resolvers(job);
     // CSV import only appends while some entry holds a value; otherwise it replaces every field.
-    // Add a placeholder entry when needed; it is removed after the import.
-    // Decided from the grid, which is what the import dialog sees (the API lags deletes and adds).
-    if (pending.length && !(await ui.hasNonBlankRow())) {
+    // Add a placeholder entry when no entry holds a value; it is removed after the import.
+    // Decided from the API: judging from the grid misjudged 18 freshly defined databases, and
+    // the import then did not offer to append (seen 2026-12-14). The API lags adds and deletes,
+    // but rows deleted by a rebuild are waited out (defineFields), and a database whose rows are
+    // all gone in the grid but still listed fails the import openly, to be run again.
+    const valued = (e: ApiEntry) => !isBlankEntry(e) && !isPlaceholderEntry(e, PLACEHOLDER);
+    if (pending.length && !(await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId)).some(valued)) {
       this.d.log(`  database "${job.db.title}": adding a placeholder entry (needed by the CSV import)`);
       await ui.addEntryWithText(PLACEHOLDER);
       this.touched.add(job.db.id);
@@ -615,7 +619,7 @@ export class DatabaseMigrator {
     const { fields } = this.plan(job.db);
     const rep = this.report(job);
     const expected = this.expected(job, fields, rep.valueNotes);
-    let result!: ReturnType<typeof compareEntries>;
+    let result: ReturnType<typeof compareEntries> | undefined;
     const check = async () => {
       const apiFields = await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
       const entries = await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId);
@@ -631,6 +635,8 @@ export class DatabaseMigrator {
     // Only UI writes lag in the API: a database left as it was is read once, not polled for minutes.
     if (this.touched.has(job.db.id)) await this.poll(`database "${job.db.title}"`, check);
     else await check();
+    // The poll can time out before any read answered.
+    if (!result) throw new Error("the Confluence API did not answer in time to verify the database; run again");
     rep.mismatches = result.mismatches;
     rep.missingRows = result.missingRows;
     rep.missingFields = result.missingFields;
