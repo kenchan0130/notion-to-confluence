@@ -168,3 +168,50 @@ describe("linked views of a database another space migrated", () => {
     }
   });
 });
+
+describe("page bodies whose connection broke", () => {
+  it("are written again one at a time; other failures are reported at once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "n2c-broken-"));
+    try {
+      const store = new ExportStore();
+      const pages = [page(A, "A", []), page(B, "B", []), page(X, "X", [])];
+      for (const pg of pages) store.addPage(pg);
+      const state = await MigrationState.load(join(dir, "state.json"));
+      for (const [i, pg] of pages.entries()) state.set(pg.id, { kind: "page", confluenceId: String(10 + i) });
+      const logs: string[] = [];
+      const imp = new Importer({
+        config: ConfigSchema.parse({ notion: {}, confluence: { spaceId: "1", concurrency: 3 } }),
+        store,
+        state,
+        client: { baseUrl: "https://example.atlassian.net" },
+        spaces: { spaceIdFor: () => "1" },
+        log: (m: string) => logs.push(m),
+      } as never);
+      const broken = new TypeError("fetch failed", { cause: Object.assign(new Error("stream"), { code: "ERR_HTTP2_STREAM_ERROR" }) });
+      const calls: string[] = [];
+      let running = 0;
+      let parallelInRetry = 0;
+      let retrying = false;
+      (imp as unknown as { writeBody(o: ExportedPage): Promise<void> }).writeBody = async (o) => {
+        calls.push(o.title);
+        running++;
+        if (retrying && running > 1) parallelInRetry++;
+        await new Promise((r) => setTimeout(r, 5));
+        running--;
+        if (o.title === "B") throw new Error("Request failed: 500");
+        if (calls.filter((t) => t === o.title).length === 1) throw broken;
+        retrying = true;
+      };
+      await imp.pass2({});
+      const failures = (imp as unknown as { failures: Array<{ title: string }> }).failures;
+      expect(failures.map((f) => f.title)).toEqual(["B"]);
+      expect(calls.filter((t) => t === "A")).toHaveLength(2);
+      expect(calls.filter((t) => t === "X")).toHaveLength(2);
+      expect(calls.filter((t) => t === "B")).toHaveLength(1);
+      expect(parallelInRetry).toBe(0);
+      expect(logs).toContain("  writing 2 bodies again, one at a time (the connection broke while they were written)");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

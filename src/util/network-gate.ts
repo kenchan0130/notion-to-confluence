@@ -51,6 +51,18 @@ function isHttp2Error(e: unknown): boolean {
   return errorCodes(e).some((c) => c.startsWith("ERR_HTTP2_"));
 }
 
+/**
+ * The request failed in transport (no HTTP answer): a connection that broke or never came up.
+ * Covers confluence.js's NetworkError ("Request to … failed: fetch failed (CODE)") and fetch's
+ * TypeError, anywhere in the cause chain.
+ */
+export function isTransportError(e: unknown, seen = new Set<unknown>()): boolean {
+  if (!e || typeof e !== "object" || seen.has(e)) return false;
+  seen.add(e);
+  if (isNetworkError(e) || (e as { name?: unknown }).name === "NetworkError") return true;
+  return isTransportError((e as { cause?: unknown }).cause, seen);
+}
+
 /** The first error code in an error's cause chain, for log lines. */
 function codeOf(e: unknown): string {
   return errorCodes(e)[0] ?? (e instanceof Error ? e.message : String(e));

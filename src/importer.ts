@@ -21,6 +21,7 @@ import type { UserDirectory } from "./users.js";
 import type { DbJob } from "./db/migrator.js";
 import { isBlankEntry, type ApiEntry } from "./db/compare.js";
 import { runPool } from "./browser/pool.js";
+import { isTransportError } from "./util/network-gate.js";
 import { normalizeNotionId, MIGRATED_LABEL, notionIdLabel } from "./notion/ids.js";
 import { describeLargeDatabase, largeDatabases } from "./db/size.js";
 
@@ -454,19 +455,33 @@ export class Importer {
     log(`[2/3] page bodies: ${toWrite.length} to write, ${pages.length - toWrite.length} up to date`);
     if (opts.dryRun) return;
     let done = 0;
+    const wrote = async (obj: ExportedPage) => {
+      if (this.d.store.referencesSplit(obj)) {
+        state.update(obj.id, { splitLinked: true });
+        await state.save();
+      }
+      log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
+    };
     // Pages are independent once they all exist (pass 1); write several at a time.
+    // When the connection breaks, every write in flight fails with it, also those that did
+    // nothing wrong: one request made Confluence drop the connection on each run, and took the
+    // same 6–8 neighbours with it (seen 2026-12-14). Those are written again afterwards, one at a
+    // time. Writing a body again is safe: it reads the page version anew, skips attachments
+    // already uploaded and comments already posted.
+    const broken: ExportedPage[] = [];
     await runPool(toWrite, this.d.config.confluence.concurrency, (obj) =>
       this.writeBody(obj).then(
-        async () => {
-          if (this.d.store.referencesSplit(obj)) {
-            state.update(obj.id, { splitLinked: true });
-            await state.save();
-          }
-          log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
-        },
-        (e) => this.fail(obj, "body", e),
+        () => wrote(obj),
+        (e) => (isTransportError(e) ? void broken.push(obj) : this.fail(obj, "body", e)),
       ),
     );
+    if (broken.length) log(`  writing ${broken.length} bodies again, one at a time (the connection broke while they were written)`);
+    for (const obj of broken) {
+      await this.writeBody(obj).then(
+        () => wrote(obj),
+        (e) => this.fail(obj, "body", e),
+      );
+    }
     // Comments added in Notion do not change a page's edit time, so pages whose body is up to
     // date can still have comments to post.
     const writing = new Set(toWrite.map((o) => o.id));
