@@ -492,6 +492,7 @@ program
         requestsPerSecond: config.notion.requestsPerSecond,
         networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
         log,
+        quietNotShared: true,
       });
       integration = async (id) => {
         try {
@@ -547,6 +548,8 @@ program
         requestsPerSecond: config.notion.requestsPerSecond,
         networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
         log,
+        // Used only to ask whether the integration sees an id: "not shared" is an answer.
+        quietNotShared: true,
       }));
     const settle = async (check: () => Promise<boolean>) => {
       // The records and the API can lag the write for a moment: ask a few times.

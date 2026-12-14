@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { APIErrorCode, APIResponseError, LogLevel, RequestTimeoutError, UnknownHTTPResponseError } from "@notionhq/client";
-import { isTransientNotionError, quietTypeProbeLogger, retryAfterMs, retryTransient } from "../src/notion/client.js";
+import { isTransientNotionError, quietExpectedErrorsLogger, retryAfterMs, retryTransient } from "../src/notion/client.js";
 
-describe("quietTypeProbeLogger", () => {
+describe("quietExpectedErrorsLogger", () => {
   it("drops the expected 'is a database, not a page' probe failure", () => {
     const inner = vi.fn();
-    quietTypeProbeLogger(inner)(LogLevel.WARN, "request fail", {
+    quietExpectedErrorsLogger(inner)(LogLevel.WARN, "request fail", {
       code: "validation_error",
       message: "Provided ID 00000000-0000-0000-0000-000000000000 is a database, not a page. Use the retrieve database API instead.",
     });
@@ -14,9 +14,23 @@ describe("quietTypeProbeLogger", () => {
 
   it("passes every other message through", () => {
     const inner = vi.fn();
-    quietTypeProbeLogger(inner)(LogLevel.WARN, "request fail", { code: "rate_limited", message: "slow down" });
-    quietTypeProbeLogger(inner)(LogLevel.WARN, "request fail", { code: "validation_error", message: "body failed validation" });
+    quietExpectedErrorsLogger(inner)(LogLevel.WARN, "request fail", { code: "rate_limited", message: "slow down" });
+    quietExpectedErrorsLogger(inner)(LogLevel.WARN, "request fail", { code: "validation_error", message: "body failed validation" });
     expect(inner).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("quietExpectedErrorsLogger with notShared", () => {
+  it("drops 'not shared with the integration' only when asked", () => {
+    const inner = vi.fn();
+    const notFound = { code: "object_not_found", message: "Could not find page with ID: 00000000-0000-0000-0000-000000000000." };
+    quietExpectedErrorsLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", notFound);
+    expect(inner).not.toHaveBeenCalled();
+    quietExpectedErrorsLogger(inner)(LogLevel.WARN, "request fail", notFound);
+    quietExpectedErrorsLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", { code: "unauthorized", message: "bad token" });
+    // Also what a missing capability gives: kept.
+    quietExpectedErrorsLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", { code: "restricted_resource", message: "no access" });
+    expect(inner).toHaveBeenCalledTimes(3);
   });
 });
 
