@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import type { Config } from "./config.js";
 import { errorBodyText, errorStatus, isNotFound, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
 import { doc, paragraph, text, type AdfNode } from "./convert/adf.js";
@@ -23,14 +23,16 @@ import { isBlankEntry, type ApiEntry } from "./db/compare.js";
 import { runPool } from "./browser/pool.js";
 import { isConnectError, isTransportError } from "./util/network-gate.js";
 
+import { normalizeNotionId, MIGRATED_LABEL, notionIdLabel } from "./notion/ids.js";
+import { describeLargeDatabase, largeDatabases } from "./db/size.js";
+import { compressVideo, isVideoFile } from "./media/compress.js";
+
 /** A failure while posting a page's comments: never repeated in the same run (see pass2). */
 class CommentsError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
-import { normalizeNotionId, MIGRATED_LABEL, notionIdLabel } from "./notion/ids.js";
-import { describeLargeDatabase, largeDatabases } from "./db/size.js";
 
 export interface ImportDeps {
   config: Config;
@@ -491,10 +493,9 @@ export class Importer {
     );
     if (broken.length) log(`  writing ${broken.length} bodies again, one at a time (the connection broke while they were written)`);
     for (const obj of broken) {
-      await this.writeBody(obj).then(
-        () => wrote(obj),
-        (e) => this.fail(obj, "body", e),
-      );
+      await this.writeBody(obj)
+        .then(() => wrote(obj))
+        .catch((e) => this.fail(obj, "body", e));
     }
     // Comments added in Notion do not change a page's edit time, so pages whose body is up to
     // date can still have comments to post.
@@ -690,19 +691,6 @@ export class Importer {
     const attachments = { ...(mapped.attachments ?? {}) };
     const maxBytes = this.d.config.confluence.maxAttachmentMB * 1024 * 1024;
     for (const rel of files) {
-      // Over the site's limit the upload fails with 500 and Confluence drops the connection,
-      // failing every request in flight with it (seen with a 140 MB video, 2026-12-14). Such a
-      // file stays out; its block shows the file name (unresolved-file).
-      const { size } = await stat(join(root, rel));
-      if (size > maxBytes) {
-        const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
-        this.warnings.push({
-          pageId: page.id,
-          kind: "unresolved-file",
-          message: `${basename(rel)} is ${mb(size)}, over confluence.maxAttachmentMB (${mb(maxBytes)}): not uploaded`,
-        });
-        continue;
-      }
       // A file replaced in Notion is exported again under the same name, so the content decides.
       const hash = await fileHash(join(root, rel));
       const known = attachments[rel];
@@ -711,13 +699,61 @@ export class Importer {
         // Uploaded before hashes were kept: taken to be the file on disk.
         attachments[rel] = { ...known, sha256: hash };
       } else {
+        // Over the site's limit the upload fails with 500 and Confluence drops the connection,
+        // failing every request in flight with it (seen with a 140 MB video, 2026-12-14).
+        const upload = await this.uploadable(page, rel, hash, maxBytes, !!known);
+        if (!upload) continue;
         // Same file name: Confluence adds a new version of the attachment.
-        const a = await client.uploadAttachment(mapped.confluenceId, join(root, rel));
+        const a = await client.uploadAttachment(mapped.confluenceId, upload.path, upload.name);
         attachments[rel] = { attachmentId: a.id, fileId: a.fileId, sha256: hash };
       }
       state.update(page.id, { attachments });
       await state.save();
     }
+  }
+
+  /** Videos compressed in this run, by content hash: pages sharing a video compress it once. */
+  private readonly compressing = new Map<string, Promise<{ ok: boolean; reason?: string }>>();
+
+  /**
+   * The file to upload for an exported file: the file itself when it is within the site's
+   * limit; a video over it compressed to fit (cached in out/compressed/ by content hash);
+   * nothing, with an unresolved-file warning, for any other file over it. Its block then shows
+   * the file name.
+   */
+  private async uploadable(
+    page: ExportedPage,
+    rel: string,
+    hash: string,
+    maxBytes: number,
+    uploadedBefore: boolean,
+  ): Promise<{ path: string; name: string } | undefined> {
+    const path = join(exportPaths(this.d.config.outDir).root, rel);
+    const { size } = await stat(path);
+    if (size <= maxBytes) return { path, name: basename(rel) };
+    const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
+    const over = `${basename(rel)} is ${mb(size)}, over confluence.maxAttachmentMB (${mb(maxBytes)})`;
+    let reason = "not a video, so it cannot be compressed";
+    if (isVideoFile(rel)) {
+      const out = join(this.d.config.outDir, "compressed", `${hash}-${this.d.config.confluence.maxAttachmentMB}.mp4`);
+      const cached = await stat(out).then(
+        (st) => st.size <= maxBytes,
+        () => false,
+      );
+      if (cached) return { path: out, name: `${basename(rel, extname(rel))}.mp4` };
+      let job = this.compressing.get(out);
+      if (!job) {
+        this.d.log(`  ${over}: compressing it to fit (ffmpeg; this can take minutes)…`);
+        job = compressVideo(path, out, maxBytes);
+        this.compressing.set(out, job);
+      }
+      const r = await job;
+      if (r.ok) return { path: out, name: `${basename(rel, extname(rel))}.mp4` };
+      reason = `could not compress it: ${r.reason}`;
+    }
+    const message = `${over}; ${reason}. Not uploaded${uploadedBefore ? " (the version uploaded earlier stays)" : ""}`;
+    if (!this.warnings.some((w) => w.pageId === page.id && w.message === message)) this.warnings.push({ pageId: page.id, kind: "unresolved-file", message });
+    return undefined;
   }
 
   /**

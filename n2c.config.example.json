@@ -10,7 +10,8 @@
     "spaceId": "<numeric space id>",
     "rootParentId": "<parent page id (optional; defaults to the space homepage)>",
     "requestsPerSecond": 10,
-    "concurrency": 8
+    "concurrency": 8,
+    "maxAttachmentMB": 100
   },
   "convert": {
     "codeBlockStyle": "adf",
