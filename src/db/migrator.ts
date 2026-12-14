@@ -59,6 +59,11 @@ export interface MigratorDeps {
   pollTimeoutMs?: number;
   /** How long a database that answers 404 to the read API is kept open and polled (default 3 minutes). */
   readApiWaitMs?: number;
+  /**
+   * Databases verified at once (default 16). Each poll reads fields and entries every few
+   * seconds; too many at once queue behind the request pace past the poll timeout.
+   */
+  verifyConcurrency?: number;
 }
 
 
@@ -71,9 +76,6 @@ export interface MigratorDeps {
  *   phase B (per DB, parallel): paste relation (entryLink) columns
  *   phase C: verify all cells via GET /databases/{id}/entries
  */
-/** Databases verified at once (see run): each poll reads its fields and entries every few seconds. */
-const VERIFY_CONCURRENCY = 16;
-
 export class DatabaseMigrator {
   readonly reports = new Map<string, DbReport>();
   /** Databases that already matched the export: not opened, and their check is the verify result. */
@@ -168,11 +170,11 @@ export class DatabaseMigrator {
     const written = [...current, ...b.filter((r) => r.ok).map((r) => r.item)];
     if (written.length) log(`verifying ${written.length} databases through the API (it can lag the UI by a minute or two)…`);
     // Only API reads, several at once so that the waits for the API overlap. Not all at once:
-    // 232 databases polling together queued their reads behind the request pace for over ten
-    // minutes, past the poll timeout (seen 2026-12-14).
-    await runPool(
+    // hundreds of databases polling together queued their reads behind the request pace past
+    // the poll timeout (seen 2026-12-14).
+    const verified = await runPool(
       written,
-      VERIFY_CONCURRENCY,
+      this.d.verifyConcurrency ?? 16,
       async (job) => {
         await this.verify(job).catch((e) => this.fail(job, e));
         const r = this.report(job);
@@ -188,6 +190,7 @@ export class DatabaseMigrator {
         );
       },
     );
+    for (const r of verified) if (!r.ok) this.fail(r.item, r.error);
     await this.writeReport();
     const failed = jobs.filter((j) => this.report(j).error).length;
     const differing = written.filter((j) => {
