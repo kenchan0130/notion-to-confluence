@@ -1,6 +1,7 @@
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 import type { FieldPlan } from "../db/schema.js";
 import { AI_OVERLAY, CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
+import { matchSourceOption, sameTitle, sourceQueries, type SourceMatch } from "./entry-link-source.js";
 
 /**
  * Drives the Confluence Databases UI for the parts that have no API:
@@ -160,7 +161,7 @@ export class DatabaseUi {
     // The chosen source renders a moment after the editor; an unset one never does.
     await current.first().waitFor({ timeout: 3000 }).catch(() => undefined);
     const shown = (await current.count()) ? (await current.first().innerText()).trim() : "";
-    const ok = shown === title;
+    const ok = sameTitle(shown, title);
     if (!ok) {
       await this.pickEntryLinkSource(fieldName, title);
       await this.setToggle(FIELD_EDITOR.allowMultiple, true);
@@ -171,25 +172,33 @@ export class DatabaseUi {
 
   private async pickEntryLinkSource(fieldName: string, title: string) {
     // The editor may sit outside the viewport (see setToggle): type without a pointer click and
-    // pick the option with a dispatched click.
+    // pick the option with a dispatched click. Search may lag behind newly created databases
+    // and may not answer the full title; shorter queries and the "recent" list follow (see
+    // sourceQueries). Never guess: an option must match the title (see matchSourceOption).
     const search = this.frame.locator(FIELD_EDITOR.entryLinkSourcePicker);
-    await search.focus();
-    await search.fill(title);
-    // Search may lag behind newly created databases; the "recent" list shows them.
-    // Prefer an option named exactly like the title. The name may also carry the space name
-    // after the title, so fall back to "starts with", but only when that is unambiguous
-    // ("Tasks" must not pick "Tasks Archive"). Never guess.
-    const esc = escapeRe(title);
-    const exact = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}\\s*$`) });
-    const prefixed = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}(\\s|$)`) });
-    // Wait for the search to answer (isVisible would not wait: its timeout is ignored).
-    if (!(await visibleWithin(prefixed.first(), 5000))) await search.fill("");
-    await prefixed.first().waitFor({ timeout: 10_000 });
-    const pick = (await exact.count()) === 1 ? exact : prefixed;
-    const n = await pick.count();
-    if (n !== 1) throw new Error(`entry link "${fieldName}": ${n} databases match "${title}" in the picker; cannot choose safely`);
-    await pick.first().dispatchEvent("click");
-    await this.frame.locator(FIELD_EDITOR.entryLinkSourceValue).filter({ hasText: title }).first().waitFor({ timeout: 5000 });
+    const options = this.frame.getByRole("option");
+    for (const query of sourceQueries(title)) {
+      await search.focus();
+      await search.fill(query);
+      const found = await waitForSourceOption(options, title, 5000);
+      if (!found) continue;
+      if ("ambiguous" in found)
+        throw new Error(`entry link "${fieldName}": ${found.ambiguous} databases match "${title}" in the picker; cannot choose safely`);
+      // The list may have changed since it was read: click only if that option still matches.
+      const option = options.nth(found.index);
+      if (!matchSourceOption([await option.innerText()], title)) continue;
+      await option.dispatchEvent("click");
+      // An earlier source may still show for a moment; wait for the new one.
+      const value = this.frame.locator(FIELD_EDITOR.entryLinkSourceValue).first();
+      const end = Date.now() + 5000;
+      let shown = "";
+      while (!sameTitle((shown = await value.innerText({ timeout: 1000 }).catch(() => "")), title)) {
+        if (Date.now() >= end) throw new Error(`entry link "${fieldName}": the picker chose "${shown.trim()}", not "${title}"`);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return;
+    }
+    throw new Error(`entry link "${fieldName}": the picker lists no database titled "${title}"`);
   }
 
   /**
@@ -447,6 +456,24 @@ export async function visibleWithin(l: Pick<Locator, "waitFor">, timeoutMs: numb
   } catch (e) {
     if (e instanceof Error && e.name === "TimeoutError") return false;
     throw e;
+  }
+}
+
+/**
+ * Polls the picker's options until one matches `title`, for up to `timeoutMs`. Several matches
+ * may be a list still updating, so they are answered only at the end, as is undefined when none
+ * matched: the search found nothing, or not yet.
+ */
+export async function waitForSourceOption(
+  options: Pick<Locator, "allInnerTexts">,
+  title: string,
+  timeoutMs: number,
+): Promise<SourceMatch> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const found = matchSourceOption(await options.allInnerTexts(), title);
+    if ((found && "index" in found) || Date.now() >= end) return found;
+    await new Promise((r) => setTimeout(r, 200));
   }
 }
 
