@@ -34,6 +34,8 @@ function fakeClient() {
   const pages = new Map<string, { id: string; title: string; parentId?: string; version: { number: number }; spaceId: string }>();
   let seq = 100;
   const calls: string[] = [];
+  /** The last restriction set on each page. */
+  const restrictions = new Map<string, unknown>();
   const client = {
     baseUrl: "https://confluence.example.com",
     pageUrl: (id: string) => `https://confluence.example.com/wiki/pages/viewpage.action?pageId=${id}`,
@@ -56,12 +58,15 @@ function fakeClient() {
       calls.push(`upload:${id}`);
       return { id: `att-${seq}`, title: "x.png", fileId: `file-${++seq}` };
     },
-    setRestrictions: async (id: string) => void calls.push(`restrict:${id}`),
+    setRestrictions: async (id: string, r: unknown) => {
+      calls.push(`restrict:${id}`);
+      restrictions.set(id, r);
+    },
     currentAccountId: async () => "acc-self",
     addLabels: async (id: string, names: string[]) => void calls.push(`label:${id}:${names.join(",")}`),
     request: async () => undefined,
   };
-  return { client: client as unknown as ConfluenceClient, pages, calls };
+  return { client: client as unknown as ConfluenceClient, pages, calls, restrictions };
 }
 
 const authors: AuthorStrategy = {
@@ -142,6 +147,8 @@ describe("state + two-pass import idempotency", () => {
     // create P, restrict P, create C, restrict C, then bodies
     expect(order.slice(0, 4).map((c) => c.split(":")[0])).toEqual(["create", "restrict", "create", "restrict"]);
     expect(order.slice(4).every((c) => c.startsWith("update:"))).toBe(true);
+    // A rule that restricts only viewing still lets the migration account edit while it writes.
+    expect([...fake.restrictions.values()][0]).toEqual({ read: { users: ["acc", "acc-self"], groups: [] }, update: { users: ["acc-self"], groups: [] } });
   });
 
   it("adopts a page an interrupted run created instead of making a suffixed copy", async () => {
@@ -365,6 +372,8 @@ describe("re-runs after review fixes", () => {
     const h = await harness();
     const first = await h.run();
     await first.importer.releaseRestrictions();
+    // Released: the rule as written, and "no edit restriction" said outright.
+    expect([...h.fake.restrictions.values()][0]).toEqual({ read: { users: ["acc"], groups: [] }, update: { users: [], groups: [] } });
     const before = h.fake.calls.filter((c) => c.startsWith("restrict:")).length;
     await h.run(); // nothing changed in Notion
     expect(h.fake.calls.filter((c) => c.startsWith("restrict:")).length).toBe(before);

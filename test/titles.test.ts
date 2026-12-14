@@ -65,6 +65,41 @@ describe("planTitles", () => {
   });
 });
 
+describe("database titles", () => {
+  it("keep within 60 characters, repeats and parent titles included", () => {
+    const s = new ExportStore();
+    s.addPage(page(1, "親".repeat(80), { type: "workspace" }));
+    s.addDatabase(db(10, "New database (" + "長".repeat(70) + ")", 1));
+    s.addDatabase(db(11, "New database (" + "長".repeat(70) + ")", 1));
+    s.addDatabase(db(12, "New database (" + "長".repeat(70) + ")", 1));
+    const t = planTitles(s);
+    const dbs = [10, 11, 12].map((n) => t.get(id(n))!);
+    expect(dbs.every((x) => [...x].length <= 60)).toBe(true);
+    expect(new Set(dbs.map((x) => x.toLowerCase())).size).toBe(3);
+    // Pages keep the 255-character limit.
+    expect([...t.get(id(1))!].length).toBe(80);
+  });
+
+  it("count emoji as two, so a cut title fits however Confluence counts", async () => {
+    const { fitTitle, objectBaseTitle } = await import("../src/titles.js");
+    const t = fitTitle("😀".repeat(50), " (89abcdef)", 60);
+    expect(t.length).toBeLessThanOrEqual(60);
+    expect(t.endsWith(" (89abcdef)")).toBe(true);
+    // A long, unique database title is cut, not taken for a repeat.
+    const s = new ExportStore();
+    s.addPage(page(1, "P", { type: "workspace" }));
+    s.addDatabase(db(10, "d".repeat(80), 1));
+    expect(planTitles(s).get(id(10))).toBe(objectBaseTitle({ title: "d".repeat(80), kind: "database" }));
+  });
+
+  it("are tried within 60 characters when the title is taken", async () => {
+    const { titleCandidates } = await import("../src/importer.js");
+    const long = "x".repeat(100);
+    expect(titleCandidates(long, id(1), 60).every((c) => [...c].length <= 60)).toBe(true);
+    expect(titleCandidates(long, id(1))[0]).toBe(long);
+  });
+});
+
 describe("fitTitle", () => {
   it("keeps titles within 255 characters, suffix included", async () => {
     const { fitTitle } = await import("../src/titles.js");

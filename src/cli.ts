@@ -428,6 +428,10 @@ program
     });
     const r = await importer.releaseRestrictions();
     log(`restrictions: migration account removed from ${r.released}, kept on ${r.skipped} (no one else listed)`);
+    if (r.viewOnly)
+      log(
+        `restrictions: ${r.viewOnly} of them restrict viewing only, so no one listed can edit them (Confluence Cloud); give the rule \`update\` if they should`,
+      );
   });
 
 program
