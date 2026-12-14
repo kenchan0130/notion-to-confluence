@@ -326,6 +326,21 @@ describe("link cards", () => {
     expect(d.content).toEqual([{ type: "paragraph", content: [{ type: "text", text: "ftp://example.com/a.png" }] }]);
   });
 
+  it("drops an empty file block without a warning, but keeps a named one", () => {
+    const c = ctx();
+    const d = convertPage([block("file", { type: "external", external: { url: "" }, caption: [], name: "" })], c);
+    // An empty document still holds one empty paragraph.
+    expect(d.content).toEqual([{ type: "paragraph", content: [] }]);
+    expect(c.warnings).toEqual([]);
+    const named = ctx();
+    convertPage([block("file", { type: "external", external: { url: "" }, caption: [], name: "report.pdf" })], named);
+    expect(named.warnings.map((w) => w.kind)).toEqual(["unresolved-file"]);
+    // Only a file block: an image that lost its URL is still reported.
+    const image = ctx();
+    convertPage([block("image", { type: "external", external: { url: "" }, caption: [] })], image);
+    expect(image.warnings.map((w) => w.kind)).toEqual(["unresolved-file"]);
+  });
+
   it("makes a link mention a card only for a web URL", () => {
     const mention = (url: string) => ({ type: "mention", plain_text: url || "link", href: url || null, annotations: rt("x").annotations, mention: { type: "link_mention", link_mention: { href: url } } });
     const card = convertPage([block("paragraph", { rich_text: [mention("https://example.com/a b")], color: "default" })], ctx());

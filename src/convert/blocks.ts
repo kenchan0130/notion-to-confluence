@@ -112,8 +112,10 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
     case "file":
     case "pdf":
     case "video":
-    case "audio":
-      return [mediaNode(b, ctx)];
+    case "audio": {
+      const m = mediaNode(b, ctx);
+      return m ? [m] : [];
+    }
     case "child_database": {
       // Inline database → embed at this position (the database itself is a
       // child of this page). Full-page child database → link, as Notion shows it.
@@ -474,7 +476,7 @@ function linkCardNodes(b: ExportedBlock, ctx: ConvertContext): AdfNode[] {
   return [paragraph([text(raw), ...(caption.length ? [text(" "), ...caption] : [])])];
 }
 
-function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
+function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode | undefined {
   const p = payload(b) as Payload & { type?: string; external?: { url: string }; name?: string };
   if (p.type === "external") {
     const raw = String(p.external?.url ?? "").trim();
@@ -482,6 +484,8 @@ function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
     if (url) return b.type === "video" ? { type: "embedCard", attrs: { url, layout: "center" } } : { type: "blockCard", attrs: { url } };
     // Not a web URL: no card can show it, so keep it as text rather than lose it.
     if (raw) return paragraph([text(raw)]);
+    // An empty file block (nothing uploaded or embedded): there is nothing to migrate.
+    if (b.type === "file" && !String(p.name ?? "").trim() && !(p.caption as RichText[] | undefined)?.length) return undefined;
   }
   const m = ctx.resolveMedia(b);
   if (!m) {

@@ -58,11 +58,13 @@ const titleOf = (v: Record<string, unknown>): string | undefined => {
  * trashed pages; a record that comes back empty is not taken as deleted, since an account that
  * may not open the page gets the same answer.
  */
-export async function checkLinkTargets(source: RecordSource, ids: string[]): Promise<LinkCheck> {
+export async function checkLinkTargets(source: RecordSource, ids: string[], integration?: IntegrationCheck): Promise<LinkCheck> {
   const wanted = [...new Set(ids.map(normalizeNotionId))];
   const out: LinkCheck = { trashed: [], live: [], unreadable: [] };
   if (!wanted.length) return out;
-  const usable = (v: Record<string, unknown> | undefined) => !!v && Object.keys(v).length > 0;
+  // A record the login may not open comes back empty or as `{ role: "none" }` alone (seen on a
+  // live workspace, 2026-12-14): only one with its own id was read.
+  const usable = (v: Record<string, unknown> | undefined) => typeof v?.id === "string";
   const blocks = new Map((await source.fetch(wanted.map((id) => ({ table: "block" as const, id })))).map((r) => [r.id, r.value]));
   const rest = wanted.filter((id) => !usable(blocks.get(id)));
   const collections = rest.length
@@ -102,8 +104,23 @@ export async function checkLinkTargets(source: RecordSource, ids: string[]): Pro
     else if (trashedAt.has(id)) out.trashed.push({ id, ...(titleOf(v) ? { title: titleOf(v) } : {}) });
     else out.live.push(id);
   }
+  if (!integration || !out.unreadable.length) return out;
+  // The integration may see what the login may not (pages connected to it as an admin). Only the
+  // target's own trash flag is read: TODO(verify) whether the API also flags a page under a
+  // trashed page (the walk above is for records that do not).
+  const unreadable = out.unreadable;
+  out.unreadable = [];
+  for (const id of unreadable) {
+    const seen = await integration(id);
+    if (seen === "trashed") out.trashed.push({ id });
+    else if (seen === "readable") out.live.push(id);
+    else out.unreadable.push(id);
+  }
   return out;
 }
+
+/** What the integration (NOTION_TOKEN) sees of a page or database: `integrationAccess`. */
+export type IntegrationCheck = (id: string) => Promise<"readable" | "trashed" | "none">;
 
 /** The records after a check: trashed targets added, targets found alive again removed. */
 export function applyLinkCheck(before: LinkTargets, check: LinkCheck, now: string): LinkTargets {

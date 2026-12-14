@@ -173,7 +173,8 @@ export const ConfigSchema = z.object({
   /**
    * State files of other spaces migrated with n2c (relative to this config). Links and mentions
    * to their pages resolve to those Confluence pages; the next `import` rewrites the bodies whose
-   * links now go there. Read only.
+   * links now go there. Read only. Glob patterns match the spaces migrated so far
+   * (`expandLinkStates`).
    */
   linkStates: z.array(z.string()).default([]),
 });

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
 import pLimit from "p-limit";
 import { dirname, join, resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
+import { expandLinkStates } from "./link-states.js";
 import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type SettingSpec } from "./config.js";
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
@@ -13,7 +13,7 @@ import { connectTransaction, hasBot, integrationAccess, planConnections, readabl
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
-import { applyLinkCheck, checkLinkTargets, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
+import { applyLinkCheck, checkLinkTargets, type IntegrationCheck, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
 import writeFileAtomic from "write-file-atomic";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
@@ -109,16 +109,10 @@ function positiveInt(v: string): number {
 
 const resolvedUsersPath = (config: Config) => join(config.outDir, "atlassian-users.json");
 
-/** The state files of other spaces named in `linkStates` (read only; each must exist). */
+/** The state files of other spaces named in `linkStates` (read only; see `expandLinkStates`). */
 async function loadLinkStates(config: Config): Promise<MigrationState[]> {
   const out: MigrationState[] = [];
-  for (const p of config.linkStates) {
-    if (!existsSync(p)) throw new Error(`linkStates: ${p} does not exist`);
-    // Real paths, so a symlink or another spelling of this space's own file is caught too.
-    if (existsSync(config.statePath) && realpathSync(p) === realpathSync(config.statePath))
-      throw new Error(`linkStates lists this space's own state file (${p})`);
-    out.push(await MigrationState.load(p));
-  }
+  for (const p of await expandLinkStates(config.linkStates, config.statePath)) out.push(await MigrationState.load(p));
   if (out.length) log(`links: also resolving to ${out.length} other spaces (linkStates)`);
   return out;
 }
@@ -475,7 +469,7 @@ program
 
 program
   .command("check-links")
-  .description("find links to Notion pages that are deleted (in the trash), so they are marked instead of left as Notion links (asks you to log in to Notion in a browser)")
+  .description("find links to Notion pages that are deleted (in the trash), so they are marked instead of left as Notion links (asks you to log in to Notion in a browser; targets the login cannot read are checked with NOTION_TOKEN)")
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .action(async (o: { storeSession?: boolean }) => {
     const config = await cfg();
@@ -488,6 +482,29 @@ program
       log("check-links: every Notion link resolves; nothing to check");
       return;
     }
+    // The integration may see pages the login may not (connected with `connect --admin`). Asked
+    // for before the browser login; without it, only what the login reads is checked.
+    let integration: IntegrationCheck | undefined;
+    try {
+      const notion = createNotionClient({
+        token: await setting(SETTINGS.notionToken),
+        apiVersion: config.notion.apiVersion,
+        requestsPerSecond: config.notion.requestsPerSecond,
+        networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
+        log,
+      });
+      integration = async (id) => {
+        try {
+          return await integrationAccess(notion, id);
+        } catch (e) {
+          // One target the API cannot answer for stays undecided; the rest are still recorded.
+          log(`  could not check ${id} with the integration: ${e instanceof Error ? e.message : String(e)}`);
+          return "none";
+        }
+      };
+    } catch (e) {
+      log(`check-links: no integration token (${e instanceof Error ? e.message : String(e)}); checking with the login only`);
+    }
     const s = await openNotionSession({
       browser: browserOptions(config),
       origin: config.sharing.notionOrigin,
@@ -496,11 +513,11 @@ program
     });
     try {
       log(`check-links: reading ${ids.length} link targets in Notion`);
-      const check = await checkLinkTargets(s.source, ids);
+      const check = await checkLinkTargets(s.source, ids, integration);
       await saveLinkTargets(config.outDir, applyLinkCheck(await loadLinkTargets(config.outDir), check, new Date().toISOString()));
       for (const t of check.trashed) log(`  in the trash: ${t.title ?? "Untitled"} (${t.id})`);
       log(
-        `check-links: ${check.trashed.length} in the trash, ${check.live.length} not deleted, ${check.unreadable.length} not readable with this login (left as Notion links); written to ${linkTargetsPath(config.outDir)}`,
+        `check-links: ${check.trashed.length} in the trash, ${check.live.length} not deleted, ${check.unreadable.length} readable neither with this login nor by the integration (left as Notion links); written to ${linkTargetsPath(config.outDir)}`,
       );
       if (check.trashed.length) log("run `plan` to see them as deleted-link, and `import` to write the pages that link to them again");
     } finally {
