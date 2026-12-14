@@ -20,6 +20,19 @@ describe("quietTypeProbeLogger", () => {
   });
 });
 
+describe("quietTypeProbeLogger with notShared", () => {
+  it("drops 'not shared with the integration' only when asked", () => {
+    const inner = vi.fn();
+    const notFound = { code: "object_not_found", message: "Could not find page with ID: 00000000-0000-0000-0000-000000000000." };
+    quietTypeProbeLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", notFound);
+    quietTypeProbeLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", { code: "restricted_resource", message: "no access" });
+    expect(inner).not.toHaveBeenCalled();
+    quietTypeProbeLogger(inner)(LogLevel.WARN, "request fail", notFound);
+    quietTypeProbeLogger(inner, { notShared: true })(LogLevel.WARN, "request fail", { code: "unauthorized", message: "bad token" });
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("retryTransient", () => {
   const res = (status: number) => new Response(status === 200 ? "{}" : "<html>bad gateway</html>", { status });
   const opts = { minTimeout: 1, onRetry: () => {} };
