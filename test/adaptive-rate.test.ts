@@ -31,9 +31,9 @@ describe("AdaptiveRate", () => {
       if (init?.signal?.aborted) throw init.signal.reason;
       return new Response("{}");
     }) as typeof fetch;
-    const f = r.wrap(inner, { attemptTimeoutMs: 150 });
-    // The fifth waits about 400 ms for its slot, far past the timeout.
-    const res = await Promise.all([1, 2, 3, 4, 5].map(() => f("https://example.com/")));
+    const f = r.wrap(inner, { attemptTimeoutMs: 400 });
+    // The last waits about 1.1 s for its slot, far past the timeout.
+    const res = await Promise.all(Array.from({ length: 12 }, () => f("https://example.com/")));
     expect(res.every((x) => x.status === 200)).toBe(true);
   });
 

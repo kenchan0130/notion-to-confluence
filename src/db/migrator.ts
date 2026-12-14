@@ -420,10 +420,13 @@ export class DatabaseMigrator {
     const pending = job.rows.filter((r) => !index.has(r.id));
     const resolvers = this.resolvers(job);
     // CSV import only appends while some entry holds a value; otherwise it replaces every field.
-    // Always add a placeholder entry, which is removed after the import: judging from the grid
-    // whether some row already holds a value misjudged 18 freshly defined databases, and the
-    // import then did not offer to append (seen 2026-12-14).
-    if (pending.length) {
+    // Add a placeholder entry when no entry holds a value; it is removed after the import.
+    // Decided from the API: judging from the grid misjudged 18 freshly defined databases, and
+    // the import then did not offer to append (seen 2026-12-14). The API lags adds and deletes,
+    // but rows deleted by a rebuild are waited out (defineFields), and a database whose rows are
+    // all gone in the grid but still listed fails the import openly, to be run again.
+    const valued = (e: ApiEntry) => !isBlankEntry(e) && !isPlaceholderEntry(e, PLACEHOLDER);
+    if (pending.length && !(await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId)).some(valued)) {
       this.d.log(`  database "${job.db.title}": adding a placeholder entry (needed by the CSV import)`);
       await ui.addEntryWithText(PLACEHOLDER);
       this.touched.add(job.db.id);
