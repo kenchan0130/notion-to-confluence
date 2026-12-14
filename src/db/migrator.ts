@@ -322,8 +322,8 @@ export class DatabaseMigrator {
     // resetDefaults deletes fields and rows. If rows were already imported (they carry a
     // Notion ID), the fields exist: never reset, e.g. after the state file was lost or restored.
     const existing = await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
-    const idField = existing.find((x) => x.name === EXTRA_COLUMNS.notionId);
-    const imported = idField ? indexByNotionId(await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId), idField.id).size : 0;
+    const imported = await this.importedRows(job, existing);
+    let rebuilt = false;
     if (imported) {
       if (await this.fieldsPresent(job, fields)) {
         this.d.log(`  database "${job.db.title}": rows already imported; keeping its fields`);
@@ -354,6 +354,7 @@ export class DatabaseMigrator {
         `  database "${job.db.title}": ${imported} rows were imported with fields of the wrong type (${conflicts.map((f) => f.name).join(", ")}); deleting them to rebuild`,
       );
       await ui.deleteAllEntries(); // waits until the grid shows no rows; the API catches up later
+      rebuilt = true;
     }
     const say = (m: string) => this.d.log(`  database "${job.db.title}": ${m}`);
     say(`defining ${fields.length} fields`);
@@ -370,7 +371,24 @@ export class DatabaseMigrator {
     const shown = new Set(await ui.headerNames());
     const missing = fields.filter((f) => !shown.has(f.name)).map((f) => f.name);
     if (missing.length) throw new Error(`fields missing in the grid after creating them: ${missing.join(", ")}`);
+    // The import below finds earlier rows through the API by Notion ID. Right after a rebuild the
+    // API still lists the deleted rows for a while: the import would skip every row as done and
+    // the paste would look for entries that are gone. Wait until the API drops them.
+    if (rebuilt && !(await this.poll(`database "${job.db.title}"`, async () => (await this.importedRows(job)) === 0)))
+      throw new Error("the deleted rows still show in the public API; run again");
     return false;
+  }
+
+  /**
+   * How many entries carry a Notion ID, in any field of that name: right after a rebuild the
+   * API may list the deleted field next to the new one.
+   */
+  private async importedRows(job: DbJob, fields?: ApiField[]): Promise<number> {
+    fields ??= await this.d.client.getAllDatabaseFields<ApiField>(job.confluenceDbId);
+    const idFields = fields.filter((x) => x.name === EXTRA_COLUMNS.notionId);
+    if (!idFields.length) return 0;
+    const entries = await this.d.client.getAllDatabaseEntries<ApiEntry>(job.confluenceDbId);
+    return new Set(idFields.flatMap((f) => [...indexByNotionId(entries, f.id).values()])).size;
   }
 
   /** Refresh notionId → entryId from the API into state. Returns the index. */
