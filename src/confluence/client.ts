@@ -132,7 +132,9 @@ export class ConfluenceClient {
       ...(opts.networkProbe ? { probe: opts.networkProbe } : {}),
     });
     const rated = this.rate.wrap(opts.fetch ?? fetch);
-    const throttledFetch = gate.wrap(rated);
+    // confluence.js does not retry an HTTP/2 stream error (seen in outages of a few seconds); ky
+    // (below) retries network errors itself.
+    const throttledFetch = gate.wrap(rated, { resendBroken: true });
     const config = {
       host: baseUrl,
       auth: { type: "basic" as const, email, apiToken },

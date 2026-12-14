@@ -18,12 +18,14 @@ const CONNECT_ERROR_CODES = new Set([
 ]);
 
 /**
- * Methods that HTTP defines as idempotent (RFC 9110, 9.2.2): sending one again has the same
- * effect as sending it once, so one that broke after it was sent may be sent again.
+ * Methods that HTTP defines as safe (RFC 9110, 9.2.1): they change nothing, so one that broke
+ * after it was sent may be sent again with the same answer. PUT and DELETE are idempotent but
+ * not here: Confluence answers a second versioned update with 409 and a second delete with 404,
+ * and a second attachment PUT adds a version.
  */
-const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** How often a request that broke after it was sent is sent again (idempotent methods only). */
+/** How often a safe request that broke after it was sent is sent again (see resendBroken). */
 const MAX_RESENDS = 3;
 
 /** Error codes found in an error, its causes and (for AggregateError) its parts. */
@@ -39,6 +41,14 @@ function errorCodes(e: unknown, seen = new Set<unknown>()): string[] {
 /** The request failed before a connection was made (safe to send again). */
 export function isConnectError(e: unknown): boolean {
   return errorCodes(e).some((c) => CONNECT_ERROR_CODES.has(c));
+}
+
+/**
+ * An HTTP/2 stream or session error. confluence.js does not count these as transient; the
+ * errors it does retry (resets, socket errors) are left to it, so that retries do not stack.
+ */
+function isHttp2Error(e: unknown): boolean {
+  return errorCodes(e).some((c) => c.startsWith("ERR_HTTP2_"));
 }
 
 /** The first error code in an error's cause chain, for log lines. */
@@ -66,10 +76,10 @@ export interface NetworkGateOptions {
  * When a request cannot connect, the gate starts probing the host and holds every request
  * (that one included) until the host answers, then sends them again; a request that never
  * connected was never received, so this is safe for any method. A request that broke after it
- * was sent ("terminated", a reset, an HTTP/2 stream error) may have been received: it is sent
- * again, after the same wait, only when its method is idempotent (at most MAX_RESENDS times);
- * otherwise it fails at once. Either way the gate checks the network, so that the requests
- * after it wait instead of failing too.
+ * was sent ("terminated", a reset, an HTTP/2 stream error) may have been received: with
+ * `resendBroken` a safe one is sent again after a pause, once the host answers (at most
+ * MAX_RESENDS times); any other fails at once. Either way the gate checks the network, so that
+ * the requests after it wait instead of failing too.
  * After `maxWaitMs` without an answer, the waiting requests fail with their original error.
  */
 export class NetworkGate {
@@ -139,7 +149,17 @@ export class NetworkGate {
    * `attemptTimeoutMs` limits each attempt (response and body), not the wait for the network;
    * give it instead of a caller's own timeout, which would also run during the wait.
    */
-  wrap(fetchFn: typeof fetch, wrapOpts: { attemptTimeoutMs?: number } = {}): typeof fetch {
+  wrap(
+    fetchFn: typeof fetch,
+    wrapOpts: {
+      attemptTimeoutMs?: number;
+      /**
+       * Send a safe request (GET, HEAD, OPTIONS) that broke with an HTTP/2 error after it was
+       * sent again, after a pause and once the host answers (see isHttp2Error).
+       */
+      resendBroken?: boolean;
+    } = {},
+  ): typeof fetch {
     return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       // A Request's body can be read once: every attempt sends a copy of the untouched original.
       const original = input instanceof Request ? input : undefined;
@@ -173,11 +193,15 @@ export class NetworkGate {
             throw e;
           }
           if (isNetworkError(e)) {
-            // Possibly received. Idempotent: send it again once the host answers (an HTTP/2
-            // stream error is not retried by the HTTP clients). Otherwise the caller gets the
+            // Possibly received. A safe request is sent again once the host answers (an HTTP/2
+            // stream error is not retried by confluence.js). Otherwise the caller gets the
             // error now, and the check runs on so that the requests after it wait if the
             // network is really gone.
-            if (IDEMPOTENT_METHODS.has(method) && resends++ < MAX_RESENDS) {
+            if (wrapOpts.resendBroken && isHttp2Error(e) && SAFE_METHODS.has(method) && resends < MAX_RESENDS) {
+              resends++;
+              const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              this.log(`network: ${method} ${new URL(url).pathname} broke after it was sent (${codeOf(e)}); sending it again (${resends}/${MAX_RESENDS})`);
+              await sleep(this.opts.probeIntervalMs ?? 15_000);
               if (await this.waitForHost(e)) continue;
               throw e;
             }
