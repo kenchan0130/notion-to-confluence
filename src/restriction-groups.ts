@@ -28,6 +28,8 @@ export function restrictionGroupNames(config: Pick<Config, "restrictions">): str
 export async function resolveRestrictionGroups<C extends Pick<Config, "restrictions">>(
   config: C,
   groupIdByName: (name: string) => Promise<string | undefined>,
+  /** Instead of throwing, keep missing names as they are and report them here (dry runs, reports). */
+  onMissing?: (names: string[]) => void,
 ): Promise<C> {
   const names = restrictionGroupNames(config);
   if (!names.length) return config;
@@ -38,11 +40,14 @@ export async function resolveRestrictionGroups<C extends Pick<Config, "restricti
     if (id) ids.set(name, id);
     else missing.push(name);
   }
-  if (missing.length)
+  if (missing.length && onMissing) onMissing(missing);
+  else if (missing.length)
     throw new Error(
       `restrictions: no Confluence group named ${missing.map((n) => `"${n}"`).join(", ")}. ` +
-        "Check the names (groups synced from an identity provider appear once they are assigned to the Atlassian app), then run again; nothing was written.",
+        "Check the names (groups synced from an identity provider appear once they are assigned to the Atlassian app), then run again; nothing was written. " +
+        "Values shaped like a UUID are taken as group ids, anything else as a name.",
     );
-  const swap = (s: { users: string[]; groups: string[] } | undefined) => (s ? { ...s, groups: s.groups.map((g) => ids.get(g) ?? g) } : s);
+  // A name and the id of the same group (or two spellings of one name) end up once.
+  const swap = (s: { users: string[]; groups: string[] } | undefined) => (s ? { ...s, groups: [...new Set(s.groups.map((g) => ids.get(g) ?? g))] } : s);
   return { ...config, restrictions: config.restrictions.map((r) => ({ ...r, read: swap(r.read), update: swap(r.update) })) };
 }

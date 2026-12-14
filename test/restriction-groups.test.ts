@@ -37,6 +37,15 @@ describe("restriction groups", () => {
     await expect(resolveRestrictionGroups(config, async () => undefined)).rejects.toThrow(/"example-directors", "example-editors".*nothing was written/);
   });
 
+  it("keeps a missing name when told to, and lists each group once", async () => {
+    const seen: string[][] = [];
+    const out = await resolveRestrictionGroups(config, async (n) => (n === "example-directors" ? ID_A : undefined), (m) => seen.push(m));
+    expect(seen).toEqual([["example-editors"]]);
+    // "example-directors" and its id ID_A were both listed: once now.
+    expect(out.restrictions[0]!.read!.groups).toEqual([ID_A]);
+    expect(out.restrictions[1]!.update!.groups).toEqual(["example-editors"]);
+  });
+
   it("does not ask Confluence when there are no names", async () => {
     const onlyIds = { restrictions: [{ notionIds: [PAGE], ownerOnly: false, read: { users: [], groups: [ID_A] } }] };
     expect(await resolveRestrictionGroups(onlyIds, async () => { throw new Error("asked"); })).toBe(onlyIds);

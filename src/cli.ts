@@ -27,7 +27,7 @@ import { PublicApiDatabaseWriter } from "./databases.js";
 import { Importer } from "./importer.js";
 import { SpaceRouter } from "./spaces.js";
 import { verify } from "./verify.js";
-import { resolveRestrictionGroups } from "./restriction-groups.js";
+import { resolveRestrictionGroups, restrictionGroupNames } from "./restriction-groups.js";
 import { createCredentialStore } from "./auth/credential-store.js";
 import { deleteSession } from "./auth/session-store.js";
 import { assertLoggedIn, hostOf, interactiveLogin, requireSession } from "./browser/auth.js";
@@ -256,7 +256,12 @@ program
     if (stale) throw new Error(stale);
     const client = await confluenceClient(raw);
     // Group names in the restriction rules become ids before anything is written.
-    const config = await resolveRestrictionGroups(raw, (name) => client.groupIdByName(name));
+    const config = await resolveRestrictionGroups(
+      raw,
+      (name) => client.groupIdByName(name),
+      // A dry run writes nothing: say which groups are missing and show the plan anyway.
+      o.dryRun ? (missing) => log(`warning: no Confluence group named ${missing.map((n) => `"${n}"`).join(", ")}; the import will stop until they exist`) : undefined,
+    );
     const state = await MigrationState.load(config.statePath);
     const linkedStates = await loadLinkStates(config);
     const spaces = new SpaceRouter(config, store);
@@ -688,7 +693,15 @@ program
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
   .option("--from-dump <dir>", "read a saved dump instead of opening Notion")
   .action(async (o: { dump?: boolean; fromDump?: string; storeSession?: boolean }) => {
-    const config = await cfg();
+    const raw = await cfg();
+    // Groups named in the restriction rules are compared by id, like the mapped Notion groups:
+    // that needs Confluence, asked only when a rule names a group. A missing one stays a name.
+    let client: Promise<ConfluenceClient> | undefined;
+    const config = restrictionGroupNames(raw).length
+      ? await resolveRestrictionGroups(raw, async (name) => (await (client ??= confluenceClient(raw))).groupIdByName(name), (missing) =>
+          log(`warning: no Confluence group named ${missing.map((n) => `"${n}"`).join(", ")} yet; rules naming it are compared by name`),
+        )
+      : raw;
     const store = await ExportStore.load(config.outDir, { splits: config.databaseSplits });
     const users = await loadUsers(config);
     const spaces = new SpaceRouter(config, store); // offline: spaces given by key show as "key:<KEY>"

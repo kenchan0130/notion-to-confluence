@@ -210,7 +210,7 @@ People who cannot be mapped become plain "@name" text and are listed in the `pla
 ]
 ```
 
-- Groups can be given by id or by name. Names (anything that is not a UUID) are looked up in Confluence when `import` or `release-restrictions` starts; if one is not found, the run stops before writing anything, so no page is left open because its group was missing. Groups synced from an identity provider (SCIM) appear in Confluence only once they are assigned to the Atlassian app.
+- Groups can be given by id or by name. Names (anything that is not a UUID) are looked up in Confluence when `import` or `release-restrictions` starts; if one is not found, the run stops before writing anything, so no page is left open because its group was missing (`import --dry-run` only warns). Names compare without regard to case; values shaped like a UUID are taken as ids. `sharing-report` looks the names up too (asking for the Confluence login) to compare them with the mapped Notion groups. Groups synced from an identity provider (SCIM) appear in Confluence only once they are assigned to the Atlassian app.
 
 - Titles only have to be unique within a space, so repeats are resolved per space: the first keeps the title; a later database row gets its date, "Title (2026-08-27)" (its first date property, else the day it was created); anything else gets its parent's title, "Title (Parent)"; when those are taken too, the end of its Notion id, "Title (89abcdef)". `plan` lists every renamed title.
 - `ownerOnly` limits viewing and editing to the Notion creator of the named page. If that person has no Atlassian account mapping, the page stays restricted to the migration account and the report says so. It never falls back to unrestricted.
