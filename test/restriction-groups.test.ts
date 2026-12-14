@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ConfluenceClient } from "../src/confluence/client.js";
 import { isGroupId, resolveRestrictionGroups, restrictionGroupNames } from "../src/restriction-groups.js";
 
 const ID_A = "00000000-0000-4000-8000-0000000000a1";
@@ -49,5 +50,41 @@ describe("restriction groups", () => {
   it("does not ask Confluence when there are no names", async () => {
     const onlyIds = { restrictions: [{ notionIds: [PAGE], ownerOnly: false, read: { users: [], groups: [ID_A] } }] };
     expect(await resolveRestrictionGroups(onlyIds, async () => { throw new Error("asked"); })).toBe(onlyIds);
+  });
+});
+
+describe("ConfluenceClient.groupIdByName", () => {
+  const client = (pages: unknown[], urls: string[] = [], status = 200) => {
+    let i = 0;
+    return new ConfluenceClient("https://example.atlassian.net", "me@example.com", "token", {
+      log: () => undefined,
+      fetch: async (input: RequestInfo | URL) => {
+        urls.push(String(input instanceof Request ? input.url : input));
+        return new Response(JSON.stringify(pages[i++] ?? { results: [] }), { status, headers: { "content-type": "application/json" } });
+      },
+    });
+  };
+
+  it("takes only the exact name from the picker's partial matches", async () => {
+    const urls: string[] = [];
+    const c = client([{ results: [{ id: ID_A, name: "example-directors-emp" }, { id: ID_B, name: "Example-Directors" }] }], urls);
+    expect(await c.groupIdByName("example-directors")).toBe(ID_B);
+    expect(urls[0]).toContain("/wiki/rest/api/group/picker?query=example-directors");
+  });
+
+  it("reads further pages, also when the server caps them below the limit, and answers undefined when nothing matches", async () => {
+    const page = (n: number, from = 0) => ({ results: Array.from({ length: n }, (_, k) => ({ id: `id-${from + k}`, name: `example-directors-${from + k}` })) });
+    const urls: string[] = [];
+    expect(await client([page(50), page(50, 50), { results: [{ id: ID_A, name: "example-directors" }] }], urls).groupIdByName("example-directors")).toBe(ID_A);
+    expect(urls[1]).toContain("start=50");
+    // A server that ignores `start` and repeats the same page does not loop for ever.
+    const same = page(200);
+    expect(await client([same, same, same]).groupIdByName("example-directors")).toBeUndefined();
+    expect(await client([{ results: [{ id: ID_A, name: "example-directors-emp" }] }]).groupIdByName("example-directors")).toBeUndefined();
+  });
+
+  it("counts a name the picker rejects as missing, and refuses a match without an id", async () => {
+    expect(await client([{ message: "bad query" }], [], 400).groupIdByName("a/b")).toBeUndefined();
+    await expect(client([{ results: [{ name: "example-directors" }] }]).groupIdByName("example-directors")).rejects.toThrow(/without an id/);
   });
 });

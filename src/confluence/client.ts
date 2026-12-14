@@ -299,17 +299,35 @@ export class ConfluenceClient {
 
   /**
    * Id of the Confluence group with this name (names compare without regard to case), or
-   * undefined when there is none. TODO(verify): `GET /wiki/rest/api/group/by-name` answering
-   * `{ id, name }`, and 404 (or 400 for a name it rejects) for no such group.
+   * undefined when there is none. Searched with the group picker, which matches parts of names,
+   * so only an exact match counts; `/group/by-name` found no group at all on a live site, while
+   * the picker answered `{ results: [{ id, name }] }` (2026-12-14). A name the picker rejects
+   * (400) counts as no such group, so that every missing name is reported together.
    */
   async groupIdByName(name: string): Promise<string | undefined> {
-    try {
-      const g = await this.call(`look up group "${name}"`, () => this.http.get("wiki/rest/api/group/by-name", { searchParams: { name } }).json<{ id?: string; name?: string }>());
-      return g.id && g.name?.toLowerCase() === name.toLowerCase() ? g.id : undefined;
-    } catch (e) {
-      const status = errorStatus(e);
-      if (status === 404 || status === 400) return undefined;
-      throw new Error(`could not look up the Confluence group "${name}"${status ? ` (HTTP ${status})` : ""}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`, { cause: e });
+    const want = name.toLowerCase();
+    const seen = new Set<string>();
+    for (let start = 0; ; ) {
+      let page: { results?: Array<{ id?: string; name?: string }> };
+      try {
+        page = await this.call(`look up group "${name}"`, () =>
+          this.http.get("wiki/rest/api/group/picker", { searchParams: { query: name, start, limit: 200 } }).json<{ results?: Array<{ id?: string; name?: string }> }>(),
+        );
+      } catch (e) {
+        const status = errorStatus(e);
+        if (status === 400 || status === 404) return undefined;
+        throw new Error(`could not look up the Confluence group "${name}"${status ? ` (HTTP ${status})` : ""}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`, { cause: e });
+      }
+      const results = page.results ?? [];
+      const hit = results.find((g) => g.name?.toLowerCase() === want);
+      if (hit?.id) return hit.id;
+      if (hit) throw new Error(`the Confluence group "${name}" was found without an id`);
+      // The server may cap pages below the limit asked for: read on until a page brings nothing
+      // new (empty, or the same entries again when it ignores `start`).
+      const fresh = results.filter((g) => g.id && !seen.has(g.id));
+      if (!fresh.length) return undefined;
+      for (const g of fresh) seen.add(g.id!);
+      start += results.length;
     }
   }
 
