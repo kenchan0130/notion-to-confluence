@@ -205,9 +205,12 @@ People who cannot be mapped become plain "@name" text and are listed in the `pla
 ],
 "restrictions": [
   { "notionIds": ["<someone's private page>"], "ownerOnly": true },
-  { "notionIds": ["<page>"], "read": { "users": [], "groups": ["<group id>"] } }
+  { "notionIds": ["<page>"], "read": { "users": [], "groups": ["<group id>"] } },
+  { "notionIds": ["<page>"], "read": { "users": ["<accountId>"], "groups": ["<group name>"] } }
 ]
 ```
+
+- Groups can be given by id or by name. Names (anything that is not a UUID) are looked up in Confluence when `import` or `release-restrictions` starts; if one is not found, the run stops before writing anything, so no page is left open because its group was missing (`import --dry-run` only warns). Names compare without regard to case; values shaped like a UUID are taken as ids. `sharing-report` looks the names up too (asking for the Confluence login) to compare them with the mapped Notion groups. Groups synced from an identity provider (SCIM) appear in Confluence only once they are assigned to the Atlassian app.
 
 - Titles only have to be unique within a space, so repeats are resolved per space: the first keeps the title; a later database row gets its date, "Title (2026-08-27)" (its first date property, else the day it was created); anything else gets its parent's title, "Title (Parent)"; when those are taken too, the end of its Notion id, "Title (89abcdef)". `plan` lists every renamed title.
 - `ownerOnly` limits viewing and editing to the Notion creator of the named page. If that person has no Atlassian account mapping, the page stays restricted to the migration account and the report says so. It never falls back to unrestricted.
@@ -415,7 +418,7 @@ Main keys:
 | `network.maxWaitMinutes` | When Notion or Confluence cannot be reached, requests pause and wait up to this long (default 30) for it to answer again before they fail. |
 | `databaseSplits` | Notion databases migrated as several Confluence databases, because one would exceed what the API can read (see [Splitting a large database](#splitting-a-large-database-databasesplits)). |
 | `linkStates` | State files of other spaces migrated with n2c (paths relative to the config), for links between them. A link or mention to a page that another space migrated resolves to that Confluence page (a database there, when its state has the web link), and a linked view of a database another space migrated embeds that database (run `resolve-views` first when the API names no source for the view). `plan` reads them too, so it does not warn about those links; `import` reads them once, when it starts, and never writes them. Add them once the other spaces are imported, then run `import` again: it rewrites only the bodies whose links now go somewhere new (see `export --update`). Same Confluence site only. |
-| `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id (for pages and databases alike). The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
+| `restrictions` | View/edit restrictions applied to the given Notion pages and everything under them. The nearest rule wins. Groups are given by group id or name (for pages and databases alike); names are looked up when `import` starts, and a missing one stops it before anything is written. The migration account is always added, so later passes and re-runs keep access. Removing a rule from the config does not remove the restriction already set in Confluence. |
 
 ## Throughput
 

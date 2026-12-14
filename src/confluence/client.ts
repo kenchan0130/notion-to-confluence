@@ -297,6 +297,22 @@ export class ConfluenceClient {
     return this.selfId;
   }
 
+  /**
+   * Id of the Confluence group with this name (names compare without regard to case), or
+   * undefined when there is none. TODO(verify): `GET /wiki/rest/api/group/by-name` answering
+   * `{ id, name }`, and 404 (or 400 for a name it rejects) for no such group.
+   */
+  async groupIdByName(name: string): Promise<string | undefined> {
+    try {
+      const g = await this.call(`look up group "${name}"`, () => this.http.get("wiki/rest/api/group/by-name", { searchParams: { name } }).json<{ id?: string; name?: string }>());
+      return g.id && g.name?.toLowerCase() === name.toLowerCase() ? g.id : undefined;
+    } catch (e) {
+      const status = errorStatus(e);
+      if (status === 404 || status === 400) return undefined;
+      throw new Error(`could not look up the Confluence group "${name}"${status ? ` (HTTP ${status})` : ""}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`, { cause: e });
+    }
+  }
+
   /** Current page in a space with exactly this title (the v2 title filter is exact and not index-based). */
   async findPageByTitle(spaceId: string, title: string): Promise<string | undefined> {
     const r = await this.call("find page by title", () =>

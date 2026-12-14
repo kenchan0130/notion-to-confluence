@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { isGroupId, resolveRestrictionGroups, restrictionGroupNames } from "../src/restriction-groups.js";
+
+const ID_A = "00000000-0000-4000-8000-0000000000a1";
+const ID_B = "00000000-0000-4000-8000-0000000000b2";
+const PAGE = "00000000-0000-4000-8000-000000000001";
+
+const config = {
+  restrictions: [
+    { notionIds: [PAGE], ownerOnly: false, read: { users: ["acc-1"], groups: ["example-directors", ID_A] } },
+    { notionIds: [PAGE], ownerOnly: false, read: { users: [], groups: ["example-directors"] }, update: { users: [], groups: ["example-editors"] } },
+    { notionIds: [PAGE], ownerOnly: true },
+  ],
+};
+
+describe("restriction groups", () => {
+  it("tells ids from names", () => {
+    expect(isGroupId(ID_A)).toBe(true);
+    expect(isGroupId("example-directors")).toBe(false);
+    expect(restrictionGroupNames(config)).toEqual(["example-directors", "example-editors"]);
+  });
+
+  it("replaces names with ids and keeps ids as they are", async () => {
+    const ids: Record<string, string> = { "example-directors": ID_B, "example-editors": ID_A };
+    const asked: string[] = [];
+    const out = await resolveRestrictionGroups(config, async (n) => (asked.push(n), ids[n]));
+    expect(asked).toEqual(["example-directors", "example-editors"]);
+    expect(out.restrictions[0]!.read!.groups).toEqual([ID_B, ID_A]);
+    expect(out.restrictions[1]!.read!.groups).toEqual([ID_B]);
+    expect(out.restrictions[1]!.update!.groups).toEqual([ID_A]);
+    expect(out.restrictions[2]).toEqual(config.restrictions[2]);
+    // The input is not changed.
+    expect(config.restrictions[0]!.read!.groups).toEqual(["example-directors", ID_A]);
+  });
+
+  it("names every missing group and writes nothing", async () => {
+    await expect(resolveRestrictionGroups(config, async () => undefined)).rejects.toThrow(/"example-directors", "example-editors".*nothing was written/);
+  });
+
+  it("keeps a missing name when told to, and lists each group once", async () => {
+    const seen: string[][] = [];
+    const out = await resolveRestrictionGroups(config, async (n) => (n === "example-directors" ? ID_A : undefined), (m) => seen.push(m));
+    expect(seen).toEqual([["example-editors"]]);
+    // "example-directors" and its id ID_A were both listed: once now.
+    expect(out.restrictions[0]!.read!.groups).toEqual([ID_A]);
+    expect(out.restrictions[1]!.update!.groups).toEqual(["example-editors"]);
+  });
+
+  it("does not ask Confluence when there are no names", async () => {
+    const onlyIds = { restrictions: [{ notionIds: [PAGE], ownerOnly: false, read: { users: [], groups: [ID_A] } }] };
+    expect(await resolveRestrictionGroups(onlyIds, async () => { throw new Error("asked"); })).toBe(onlyIds);
+  });
+});
