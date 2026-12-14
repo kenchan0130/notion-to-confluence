@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import type { Config } from "./config.js";
 import { errorBodyText, errorStatus, isNotFound, type ConfluenceClient, type RestrictionSet } from "./confluence/client.js";
 import { doc, paragraph, text, type AdfNode } from "./convert/adf.js";
@@ -21,8 +21,18 @@ import type { UserDirectory } from "./users.js";
 import type { DbJob } from "./db/migrator.js";
 import { isBlankEntry, type ApiEntry } from "./db/compare.js";
 import { runPool } from "./browser/pool.js";
+import { isConnectError, isTransportError } from "./util/network-gate.js";
+
 import { normalizeNotionId, MIGRATED_LABEL, notionIdLabel } from "./notion/ids.js";
 import { describeLargeDatabase, largeDatabases } from "./db/size.js";
+import { compressVideo, isVideoFile } from "./media/compress.js";
+
+/** A failure while posting a page's comments: never repeated in the same run (see pass2). */
+class CommentsError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
 
 export interface ImportDeps {
   config: Config;
@@ -454,19 +464,39 @@ export class Importer {
     log(`[2/3] page bodies: ${toWrite.length} to write, ${pages.length - toWrite.length} up to date`);
     if (opts.dryRun) return;
     let done = 0;
+    const wrote = async (obj: ExportedPage) => {
+      if (this.d.store.referencesSplit(obj)) {
+        state.update(obj.id, { splitLinked: true });
+        await state.save();
+      }
+      log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
+    };
     // Pages are independent once they all exist (pass 1); write several at a time.
+    // When the connection breaks, every write in flight fails with it, also those that did
+    // nothing wrong: one request made Confluence drop the connection on each run, and took the
+    // same 6–8 neighbours with it (seen 2026-12-14). Those are written again afterwards, one at a
+    // time. Writing a body again rereads the page version and skips attachments and comments
+    // recorded as done; a write that was applied but not recorded is repeated, which adds a page
+    // version or an attachment version (harmless). Not when posting comments broke: a comment
+    // applied but not recorded would be posted twice. Not after a connect failure either: the
+    // gate has already waited for the site (see NetworkGate).
+    const broken: ExportedPage[] = [];
     await runPool(toWrite, this.d.config.confluence.concurrency, (obj) =>
       this.writeBody(obj).then(
-        async () => {
-          if (this.d.store.referencesSplit(obj)) {
-            state.update(obj.id, { splitLinked: true });
-            await state.save();
-          }
-          log(`  [${++done}/${toWrite.length}] wrote body ${obj.title}`);
+        () => wrote(obj),
+        (e) => {
+          if (!isTransportError(e) || isConnectError(e) || e instanceof CommentsError) return this.fail(obj, "body", e);
+          log(`  page "${this.titleOf(obj)}": the connection broke while writing it (${e instanceof Error ? e.message : String(e)}); writing it again after the others`);
+          broken.push(obj);
         },
-        (e) => this.fail(obj, "body", e),
       ),
     );
+    if (broken.length) log(`  writing ${broken.length} bodies again, one at a time (the connection broke while they were written)`);
+    for (const obj of broken) {
+      await this.writeBody(obj)
+        .then(() => wrote(obj))
+        .catch((e) => this.fail(obj, "body", e));
+    }
     // Comments added in Notion do not change a page's edit time, so pages whose body is up to
     // date can still have comments to post.
     const writing = new Set(toWrite.map((o) => o.id));
@@ -516,7 +546,11 @@ export class Importer {
     const updated = keep ? await write(current.title) : await withUniqueTitle(wanted, obj.id, write);
     if (updated.title !== current.title) this.d.log(`  renamed "${current.title}" to "${updated.title}"`);
     await this.d.authors.afterWrite(obj, mapped.confluenceId);
-    await this.writeComments(obj, mapped.confluenceId);
+    try {
+      await this.writeComments(obj, mapped.confluenceId);
+    } catch (e) {
+      throw new CommentsError(e);
+    }
     state.update(obj.id, {
       version: updated.version.number,
       bodyWritten: true,
@@ -655,6 +689,7 @@ export class Importer {
     for (const list of Object.values(page._propertyFiles ?? {})) files.push(...list);
     const root = exportPaths(this.d.config.outDir).root;
     const attachments = { ...(mapped.attachments ?? {}) };
+    const maxBytes = this.d.config.confluence.maxAttachmentMB * 1024 * 1024;
     for (const rel of files) {
       // A file replaced in Notion is exported again under the same name, so the content decides.
       const hash = await fileHash(join(root, rel));
@@ -664,13 +699,65 @@ export class Importer {
         // Uploaded before hashes were kept: taken to be the file on disk.
         attachments[rel] = { ...known, sha256: hash };
       } else {
+        // Over the site's limit the upload fails with 500 and Confluence drops the connection,
+        // failing every request in flight with it (seen with a 140 MB video, 2026-12-14).
+        const upload = await this.uploadable(page, rel, hash, maxBytes, !!known);
+        if (!upload) continue;
         // Same file name: Confluence adds a new version of the attachment.
-        const a = await client.uploadAttachment(mapped.confluenceId, join(root, rel));
+        const a = await client.uploadAttachment(mapped.confluenceId, upload.path, upload.name);
         attachments[rel] = { attachmentId: a.id, fileId: a.fileId, sha256: hash };
       }
       state.update(page.id, { attachments });
       await state.save();
     }
+  }
+
+  /** Videos compressed in this run, by content hash: pages sharing a video compress it once. */
+  private readonly compressing = new Map<string, Promise<{ ok: boolean; reason?: string }>>();
+
+  /**
+   * The file to upload for an exported file: the file itself when it is within the site's
+   * limit; a video over it compressed to fit (cached in out/compressed/ by content hash);
+   * nothing, with an unresolved-file warning, for any other file over it. Its block then shows
+   * the file name.
+   */
+  private async uploadable(
+    page: ExportedPage,
+    rel: string,
+    hash: string,
+    maxBytes: number,
+    uploadedBefore: boolean,
+  ): Promise<{ path: string; name: string } | undefined> {
+    const path = join(exportPaths(this.d.config.outDir).root, rel);
+    const { size } = await stat(path);
+    if (size <= maxBytes) return { path, name: basename(rel) };
+    const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
+    const over = `${basename(rel)} is ${mb(size)}, over confluence.maxAttachmentMB (${mb(maxBytes)})`;
+    let reason = "not a video, so it cannot be compressed";
+    if (isVideoFile(rel)) {
+      const out = join(this.d.config.outDir, "compressed", `${hash}-${this.d.config.confluence.maxAttachmentMB}.mp4`);
+      const cached = await stat(out).then(
+        (st) => st.size <= maxBytes,
+        () => false,
+      );
+      if (cached) return { path: out, name: compressedName(rel) };
+      let job = this.compressing.get(out);
+      if (!job) {
+        this.d.log(`  ${over}: compressing it to fit (ffmpeg; this can take minutes)…`);
+        job = compressVideo(path, out, maxBytes);
+        this.compressing.set(out, job);
+        // A failure is reported now and tried again on the next run, not cached for the others.
+        void job.then((r) => {
+          if (!r.ok) this.compressing.delete(out);
+        });
+      }
+      const r = await job;
+      if (r.ok) return { path: out, name: compressedName(rel) };
+      reason = `could not compress it: ${r.reason}`;
+    }
+    const message = `${over}; ${reason}. Not uploaded${uploadedBefore ? " (the version uploaded earlier stays)" : ""}`;
+    if (!this.warnings.some((w) => w.pageId === page.id && w.message === message)) this.warnings.push({ pageId: page.id, kind: "unresolved-file", message });
+    return undefined;
   }
 
   /**
@@ -910,6 +997,14 @@ export async function withUniqueTitle<T>(
     }
   }
   throw new Error("unreachable");
+}
+
+/**
+ * The attachment name of a compressed video: unlike the plain "<name>.mp4" it cannot be the
+ * name of another file of the page, which the upload would turn into a new version of it.
+ */
+function compressedName(rel: string): string {
+  return `${basename(rel, extname(rel))}-compressed.mp4`;
 }
 
 async function fileHash(path: string): Promise<string> {

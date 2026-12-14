@@ -53,6 +53,11 @@ export const ConfigSchema = z.object({
     requestsPerSecond: z.number().positive().default(10),
     /** Pages created or written at once (requests are still limited by requestsPerSecond). */
     concurrency: z.number().int().positive().default(8),
+    /**
+     * Largest attachment the site accepts, in MB (Confluence Cloud: 100 unless an admin changed
+     * it). Larger files are not uploaded: the upload fails with 500 and drops the connection.
+     */
+    maxAttachmentMB: z.number().positive().default(100),
   }),
   convert: z
     .object({

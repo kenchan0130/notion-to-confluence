@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { NetworkGate, isConnectError } from "../src/util/network-gate.js";
+import { NetworkGate, isConnectError, isTransportError } from "../src/util/network-gate.js";
+
+describe("isTransportError", () => {
+  it("finds fetch failures and NetworkErrors in the cause chain, not HTTP answers", () => {
+    expect(isTransportError(new TypeError("fetch failed"))).toBe(true);
+    expect(isTransportError(Object.assign(new Error("Request to https://example.com failed: fetch failed (ERR_HTTP2_STREAM_ERROR)"), { name: "NetworkError" }))).toBe(true);
+    expect(isTransportError(new Error("body", { cause: new TypeError("fetch failed") }))).toBe(true);
+    expect(isTransportError(new Error("Request failed: 500"))).toBe(false);
+    expect(isTransportError(undefined)).toBe(false);
+  });
+});
 
 const connectError = (code = "UND_ERR_CONNECT_TIMEOUT") => new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code }) });
 const ok = () => new Response("{}", { status: 200 });
