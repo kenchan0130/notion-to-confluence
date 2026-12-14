@@ -105,7 +105,9 @@ export async function checkLinkTargets(source: RecordSource, ids: string[], inte
     else out.live.push(id);
   }
   if (!integration || !out.unreadable.length) return out;
-  // The integration may see what the login may not (pages connected to it as an admin).
+  // The integration may see what the login may not (pages connected to it as an admin). Only the
+  // target's own trash flag is read: TODO(verify) whether the API also flags a page under a
+  // trashed page (the walk above is for records that do not).
   const unreadable = out.unreadable;
   out.unreadable = [];
   for (const id of unreadable) {

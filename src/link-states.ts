@@ -7,14 +7,17 @@ import { glob, isDynamicPattern } from "tinyglobby";
  * state file. A glob pattern (`../*\/n2c.state.json`) matches the spaces migrated so far: none is
  * fine, and this space's own file is skipped, so one pattern can sit in every space's config.
  */
-export async function expandLinkStates(entries: string[], ownStatePath: string): Promise<string[]> {
+export async function expandLinkStates(entries: string[], ownStatePath: string, onNoMatch?: (pattern: string) => void): Promise<string[]> {
   // Real paths, so a symlink or another spelling of this space's own file is caught too.
   const own = existsSync(ownStatePath) ? realpathSync(ownStatePath) : undefined;
   const isOwn = (p: string) => own !== undefined && realpathSync(p) === own;
   const out = new Map<string, string>(); // real path -> path as given
   for (const entry of entries) {
     if (isDynamicPattern(entry)) {
-      for (const p of (await glob(entry, { onlyFiles: true, expandDirectories: false, absolute: isAbsolute(entry) })).sort()) {
+      const found = await glob(entry, { onlyFiles: true, expandDirectories: false, absolute: isAbsolute(entry) });
+      // Fine before the other spaces are imported, but also what a typo looks like: say so.
+      if (!found.length) onNoMatch?.(entry);
+      for (const p of found.sort()) {
         if (!isOwn(p) && !out.has(realpathSync(p))) out.set(realpathSync(p), p);
       }
       continue;

@@ -335,6 +335,10 @@ describe("link cards", () => {
     const named = ctx();
     convertPage([block("file", { type: "external", external: { url: "" }, caption: [], name: "report.pdf" })], named);
     expect(named.warnings.map((w) => w.kind)).toEqual(["unresolved-file"]);
+    // Only a file block: an image that lost its URL is still reported.
+    const image = ctx();
+    convertPage([block("image", { type: "external", external: { url: "" }, caption: [] })], image);
+    expect(image.warnings.map((w) => w.kind)).toEqual(["unresolved-file"]);
   });
 
   it("makes a link mention a card only for a web URL", () => {

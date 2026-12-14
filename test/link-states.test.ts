@@ -23,7 +23,9 @@ describe("linkStates", () => {
 
   it("accepts a pattern that matches nothing yet, and lists a file only once", async () => {
     const root = await spaces(["A"]);
-    expect(await expandLinkStates([join(root, "none-*/n2c.state.json")], join(root, "A", "n2c.state.json"))).toEqual([]);
+    const empty: string[] = [];
+    expect(await expandLinkStates([join(root, "none-*/n2c.state.json")], join(root, "A", "n2c.state.json"), (x) => empty.push(x))).toEqual([]);
+    expect(empty).toEqual([join(root, "none-*/n2c.state.json")]);
     const both = await expandLinkStates([join(root, "A", "n2c.state.json"), join(root, "*/n2c.state.json")], join(root, "B.json"));
     expect(both).toEqual([join(root, "A", "n2c.state.json")]);
   });

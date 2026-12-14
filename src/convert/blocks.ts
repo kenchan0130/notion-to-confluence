@@ -485,7 +485,7 @@ function mediaNode(b: ExportedBlock, ctx: ConvertContext): AdfNode | undefined {
     // Not a web URL: no card can show it, so keep it as text rather than lose it.
     if (raw) return paragraph([text(raw)]);
     // An empty file block (nothing uploaded or embedded): there is nothing to migrate.
-    if (!String(p.name ?? "").trim() && !(p.caption as RichText[] | undefined)?.length) return undefined;
+    if (b.type === "file" && !String(p.name ?? "").trim() && !(p.caption as RichText[] | undefined)?.length) return undefined;
   }
   const m = ctx.resolveMedia(b);
   if (!m) {

@@ -13,7 +13,7 @@ import { connectTransaction, hasBot, integrationAccess, planConnections, readabl
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
-import { applyLinkCheck, checkLinkTargets, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
+import { applyLinkCheck, checkLinkTargets, type IntegrationCheck, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
 import writeFileAtomic from "write-file-atomic";
 import { ExportStore } from "./export-store.js";
 import { MigrationState } from "./state.js";
@@ -482,6 +482,29 @@ program
       log("check-links: every Notion link resolves; nothing to check");
       return;
     }
+    // The integration may see pages the login may not (connected with `connect --admin`). Asked
+    // for before the browser login; without it, only what the login reads is checked.
+    let integration: IntegrationCheck | undefined;
+    try {
+      const notion = createNotionClient({
+        token: await setting(SETTINGS.notionToken),
+        apiVersion: config.notion.apiVersion,
+        requestsPerSecond: config.notion.requestsPerSecond,
+        networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
+        log,
+      });
+      integration = async (id) => {
+        try {
+          return await integrationAccess(notion, id);
+        } catch (e) {
+          // One target the API cannot answer for stays undecided; the rest are still recorded.
+          log(`  could not check ${id} with the integration: ${e instanceof Error ? e.message : String(e)}`);
+          return "none";
+        }
+      };
+    } catch (e) {
+      log(`check-links: no integration token (${e instanceof Error ? e.message : String(e)}); checking with the login only`);
+    }
     const s = await openNotionSession({
       browser: browserOptions(config),
       origin: config.sharing.notionOrigin,
@@ -490,15 +513,7 @@ program
     });
     try {
       log(`check-links: reading ${ids.length} link targets in Notion`);
-      // The integration may see pages the login may not (connected with `connect --admin`).
-      const notion = createNotionClient({
-        token: await setting(SETTINGS.notionToken),
-        apiVersion: config.notion.apiVersion,
-        requestsPerSecond: config.notion.requestsPerSecond,
-        networkMaxWaitMs: config.network.maxWaitMinutes * 60_000,
-        log,
-      });
-      const check = await checkLinkTargets(s.source, ids, (id) => integrationAccess(notion, id));
+      const check = await checkLinkTargets(s.source, ids, integration);
       await saveLinkTargets(config.outDir, applyLinkCheck(await loadLinkTargets(config.outDir), check, new Date().toISOString()));
       for (const t of check.trashed) log(`  in the trash: ${t.title ?? "Untitled"} (${t.id})`);
       log(
