@@ -19,12 +19,21 @@ export function sourceQueries(title: string): string[] {
   return [...new Set(queries.filter((q): q is string => !!q)), ""];
 }
 
+/**
+ * True when the picker shows `shown` as the chosen source of a field pointing at `title`. The
+ * chosen value carries only the title, so it must be equal: "Tasks Archive" is not "Tasks".
+ */
+export function sameTitle(shown: string, title: string): boolean {
+  return norm(shown) === norm(title);
+}
+
 export type SourceMatch = { index: number } | { ambiguous: number } | undefined;
 
 /**
  * The option to pick for a database titled `title`, among option texts. An option named
  * exactly like the title wins; otherwise one that starts with it and goes on after a space
- * (the space name), but only when that is unambiguous ("Tasks" must not pick "Tasks Archive").
+ * (the space name), but only when that is unambiguous. An option text cannot tell a space name
+ * from a longer title ("Tasks Archive"), so the caller checks the chosen value with sameTitle.
  * Text is compared after NFKC normalization, so full-width and half-width forms match.
  */
 export function matchSourceOption(texts: string[], title: string): SourceMatch {

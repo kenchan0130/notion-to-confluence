@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchSourceOption, sourceQueries } from "../src/browser/entry-link-source.js";
+import { matchSourceOption, sameTitle, sourceQueries } from "../src/browser/entry-link-source.js";
 import { waitForSourceOption } from "../src/browser/db-ui.js";
 
 describe("sourceQueries", () => {
@@ -49,5 +49,26 @@ describe("waitForSourceOption", () => {
   it("gives up when the title does not show in time", async () => {
     const options = { allInnerTexts: async () => ["Recent page"] };
     expect(await waitForSourceOption(options, "Tasks", 50)).toBeUndefined();
+  });
+});
+
+describe("sameTitle", () => {
+  it("accepts the title in either width and rejects a longer one", () => {
+    expect(sameTitle(" QA会議(開催回) ", "QA会議（開催回）")).toBe(true);
+    expect(sameTitle("Tasks Archive", "Tasks")).toBe(false);
+    expect(sameTitle("", "Tasks")).toBe(false);
+  });
+});
+
+describe("waitForSourceOption with a list still updating", () => {
+  it("waits past several matches for the one named like the title", async () => {
+    let reads = 0;
+    const options = { allInnerTexts: async () => (++reads < 3 ? ["Tasks Team A", "Tasks Team B"] : ["Tasks Team A", "Tasks"]) };
+    expect(await waitForSourceOption(options, "Tasks", 2000)).toEqual({ index: 1 });
+  });
+
+  it("reports several matches when they stay", async () => {
+    const options = { allInnerTexts: async () => ["Tasks Team A", "Tasks Team B"] };
+    expect(await waitForSourceOption(options, "Tasks", 50)).toEqual({ ambiguous: 2 });
   });
 });
