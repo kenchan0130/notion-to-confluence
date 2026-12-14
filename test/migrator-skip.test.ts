@@ -128,6 +128,20 @@ describe("databases that already match the export", () => {
     expect(rep.missingRows).toEqual([]);
   });
 
+  it("verifies a limited number of databases at once", async () => {
+    const { migrator, job } = await setup();
+    (migrator as unknown as { d: { verifyConcurrency: number } }).d.verifyConcurrency = 3;
+    let running = 0;
+    let most = 0;
+    migrator.verify = async () => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+    };
+    await migrator.run(Array.from({ length: 10 }, () => ({ ...job })));
+    expect(most).toBe(3);
+  });
+
   it("opens the browser when a value differs", async () => {
     const { migrator, job, opened } = await setup((e) => {
       (e.values as Record<string, unknown>).Done = { type: "checkbox", value: false };
