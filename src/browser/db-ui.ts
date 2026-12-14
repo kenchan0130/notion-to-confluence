@@ -182,7 +182,8 @@ export class DatabaseUi {
     const esc = escapeRe(title);
     const exact = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}\\s*$`) });
     const prefixed = this.frame.getByRole("option", { name: new RegExp(`^\\s*${esc}(\\s|$)`) });
-    if (!(await prefixed.first().isVisible({ timeout: 5000 }).catch(() => false))) await search.fill("");
+    // Wait for the search to answer (isVisible would not wait: its timeout is ignored).
+    if (!(await visibleWithin(prefixed.first(), 5000))) await search.fill("");
     await prefixed.first().waitFor({ timeout: 10_000 });
     const pick = (await exact.count()) === 1 ? exact : prefixed;
     const n = await pick.count();
@@ -264,7 +265,8 @@ export class DatabaseUi {
     await dialog.getByRole("button", { name: L.browseFile }).click();
     await (await chooser).setFiles({ name: fileName, mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
     const append = dialog.getByRole("button", { name: L.appendToExisting });
-    if (!(await append.isVisible({ timeout: 15_000 }).catch(() => false)))
+    // The choice renders once the file is read; give it time (isVisible would not wait).
+    if (!(await visibleWithin(append, 15_000)))
       throw new Error('Confluence did not offer "add data to existing fields"; it may have imported the CSV in place of the fields. Check the database before running again');
     await append.click();
     await dialog.getByRole("button", { name: L.continue }).click();
@@ -430,6 +432,22 @@ function syncTracker(page: Page): SyncTracker {
   });
   trackers.set(page, tracker);
   return tracker;
+}
+
+/**
+ * Whether `l` becomes visible within `timeoutMs`. `Locator.isVisible` answers at once (its
+ * timeout option is ignored), which read a choice that renders a moment late as missing.
+ * Only a timeout means "not visible"; anything else (a closed page, a locator matching two
+ * elements) is thrown.
+ */
+export async function visibleWithin(l: Pick<Locator, "waitFor">, timeoutMs: number): Promise<boolean> {
+  try {
+    await l.waitFor({ state: "visible", timeout: timeoutMs });
+    return true;
+  } catch (e) {
+    if (e instanceof Error && e.name === "TimeoutError") return false;
+    throw e;
+  }
 }
 
 async function expectChecked(l: Locator, on: boolean, timeoutMs = 5000) {
