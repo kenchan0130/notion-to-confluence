@@ -17,6 +17,15 @@ const CONNECT_ERROR_CODES = new Set([
   "EADDRNOTAVAIL",
 ]);
 
+/**
+ * Methods that HTTP defines as idempotent (RFC 9110, 9.2.2): sending one again has the same
+ * effect as sending it once, so one that broke after it was sent may be sent again.
+ */
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+
+/** How often a request that broke after it was sent is sent again (idempotent methods only). */
+const MAX_RESENDS = 3;
+
 /** Error codes found in an error, its causes and (for AggregateError) its parts. */
 function errorCodes(e: unknown, seen = new Set<unknown>()): string[] {
   if (!e || typeof e !== "object" || seen.has(e)) return [];
@@ -57,8 +66,10 @@ export interface NetworkGateOptions {
  * When a request cannot connect, the gate starts probing the host and holds every request
  * (that one included) until the host answers, then sends them again; a request that never
  * connected was never received, so this is safe for any method. A request that broke after it
- * was sent ("terminated", a reset) may have been received: it is not sent again here, but the
- * gate still checks the network so that the requests after it wait instead of failing too.
+ * was sent ("terminated", a reset, an HTTP/2 stream error) may have been received: it is sent
+ * again, after the same wait, only when its method is idempotent (at most MAX_RESENDS times);
+ * otherwise it fails at once. Either way the gate checks the network, so that the requests
+ * after it wait instead of failing too.
  * After `maxWaitMs` without an answer, the waiting requests fail with their original error.
  */
 export class NetworkGate {
@@ -137,6 +148,8 @@ export class NetworkGate {
       // This request's own limit too: the host may answer the probe while this request still
       // cannot connect, and that must neither loop for ever nor resend without a pause.
       let firstFailure: number | undefined;
+      const method = (init?.method ?? original?.method ?? "GET").toUpperCase();
+      let resends = 0;
       for (;;) {
         // Do not add to the failures while a wait is on.
         if (this.outage) await this.outage;
@@ -159,9 +172,17 @@ export class NetworkGate {
             if (await this.waitForHost(e)) continue;
             throw e;
           }
-          // Possibly received: the caller decides about a retry, and gets the error now. The
-          // check runs on, so that the requests after it wait if the network is really gone.
-          if (isNetworkError(e)) void this.waitForHost(e);
+          if (isNetworkError(e)) {
+            // Possibly received. Idempotent: send it again once the host answers (an HTTP/2
+            // stream error is not retried by the HTTP clients). Otherwise the caller gets the
+            // error now, and the check runs on so that the requests after it wait if the
+            // network is really gone.
+            if (IDEMPOTENT_METHODS.has(method) && resends++ < MAX_RESENDS) {
+              if (await this.waitForHost(e)) continue;
+              throw e;
+            }
+            void this.waitForHost(e);
+          }
           throw e;
         }
       }

@@ -85,6 +85,24 @@ describe("NetworkGate", () => {
     expect((await next).status).toBe(200);
   });
 
+  it("sends an idempotent request that broke after it was sent again, once the host answers", async () => {
+    const probe = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { g } = gate(probe);
+    const err = new TypeError("fetch failed", { cause: Object.assign(new Error("stream error"), { code: "ERR_HTTP2_STREAM_ERROR" }) });
+    const inner = vi.fn<typeof fetch>().mockRejectedValueOnce(err).mockRejectedValueOnce(err).mockResolvedValue(ok());
+    expect((await g.wrap(inner)("https://example.com/", { method: "PUT" })).status).toBe(200);
+    expect(inner).toHaveBeenCalledTimes(3);
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+
+  it("gives up on an idempotent request that keeps breaking", async () => {
+    const { g } = gate(async () => true);
+    const err = new TypeError("fetch failed", { cause: Object.assign(new Error("stream error"), { code: "ERR_HTTP2_STREAM_ERROR" }) });
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    await expect(g.wrap(inner)("https://example.com/")).rejects.toBe(err);
+    expect(inner).toHaveBeenCalledTimes(4); // the first attempt and 3 resends
+  });
+
   it("after giving up, fails the next connect failures after one probe until the host answers", async () => {
     let t = 0;
     let up = false;
