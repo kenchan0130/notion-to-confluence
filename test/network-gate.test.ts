@@ -6,7 +6,15 @@ const ok = () => new Response("{}", { status: 200 });
 
 function gate(probe: () => Promise<boolean>, extra: { maxWaitMs?: number; now?: () => number } = {}) {
   const logs: string[] = [];
-  const g = new NetworkGate({ probeUrl: "https://example.com/", name: "Example", maxWaitMs: extra.maxWaitMs ?? 60_000, probeIntervalMs: 1, probe, log: (m) => logs.push(m), ...(extra.now ? { now: extra.now } : {}) });
+  const g = new NetworkGate({
+    probeUrl: "https://example.com/",
+    name: "Example",
+    maxWaitMs: extra.maxWaitMs ?? 60_000,
+    probeIntervalMs: 1,
+    probe,
+    log: (m) => logs.push(m),
+    ...(extra.now ? { now: extra.now } : {}),
+  });
   return { g, logs };
 }
 
@@ -83,6 +91,51 @@ describe("NetworkGate", () => {
     expect(inner).toHaveBeenCalledTimes(1);
     release(true);
     expect((await next).status).toBe(200);
+  });
+
+  const streamError = () => new TypeError("fetch failed", { cause: Object.assign(new Error("stream error"), { code: "ERR_HTTP2_STREAM_ERROR" }) });
+
+  it("with resendBroken, sends a GET that broke after it was sent again, once the host answers", async () => {
+    const probe = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { g, logs } = gate(probe);
+    const inner = vi.fn<typeof fetch>().mockRejectedValueOnce(streamError()).mockRejectedValueOnce(streamError()).mockResolvedValue(ok());
+    expect((await g.wrap(inner, { resendBroken: true })("https://example.com/api/x?y=1")).status).toBe(200);
+    expect(inner).toHaveBeenCalledTimes(3);
+    expect(logs.filter((l) => /GET \/api\/x broke after it was sent \(ERR_HTTP2_STREAM_ERROR\); sending it again/.test(l))).toHaveLength(2);
+  });
+
+  it("with resendBroken, gives up on a GET that keeps breaking", async () => {
+    const { g } = gate(async () => true);
+    const err = streamError();
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    await expect(g.wrap(inner, { resendBroken: true })("https://example.com/")).rejects.toBe(err);
+    expect(inner).toHaveBeenCalledTimes(4); // the first attempt and 3 resends
+  });
+
+  it("never sends a PUT, DELETE or POST that broke after it was sent again", async () => {
+    const { g } = gate(async () => true);
+    for (const method of ["PUT", "DELETE", "POST"]) {
+      const err = streamError();
+      const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+      await expect(g.wrap(inner, { resendBroken: true })("https://example.com/", { method })).rejects.toBe(err);
+      expect(inner).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("leaves other errors after sending (which the clients retry) to the clients", async () => {
+    const { g } = gate(async () => true);
+    const err = new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) });
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    await expect(g.wrap(inner, { resendBroken: true })("https://example.com/")).rejects.toBe(err);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it("without resendBroken, returns a GET that broke after it was sent at once", async () => {
+    const { g } = gate(async () => true);
+    const err = streamError();
+    const inner = vi.fn<typeof fetch>().mockRejectedValue(err);
+    await expect(g.wrap(inner)("https://example.com/")).rejects.toBe(err);
+    expect(inner).toHaveBeenCalledTimes(1);
   });
 
   it("after giving up, fails the next connect failures after one probe until the host answers", async () => {
