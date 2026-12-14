@@ -71,6 +71,9 @@ export interface MigratorDeps {
  *   phase B (per DB, parallel): paste relation (entryLink) columns
  *   phase C: verify all cells via GET /databases/{id}/entries
  */
+/** Databases verified at once (see run): each poll reads its fields and entries every few seconds. */
+const VERIFY_CONCURRENCY = 16;
+
 export class DatabaseMigrator {
   readonly reports = new Map<string, DbReport>();
   /** Databases that already matched the export: not opened, and their check is the verify result. */
@@ -164,9 +167,13 @@ export class DatabaseMigrator {
     // Only databases that were written are compared; failed ones would just wait out the poll timeout.
     const written = [...current, ...b.filter((r) => r.ok).map((r) => r.item)];
     if (written.length) log(`verifying ${written.length} databases through the API (it can lag the UI by a minute or two)…`);
-    // Only API reads: all at once, so the waits for the API overlap.
-    await Promise.all(
-      written.map(async (job) => {
+    // Only API reads, several at once so that the waits for the API overlap. Not all at once:
+    // 232 databases polling together queued their reads behind the request pace for over ten
+    // minutes, past the poll timeout (seen 2026-12-14).
+    await runPool(
+      written,
+      VERIFY_CONCURRENCY,
+      async (job) => {
         await this.verify(job).catch((e) => this.fail(job, e));
         const r = this.report(job);
         if (r.error) return;
@@ -179,7 +186,7 @@ export class DatabaseMigrator {
               : "matches the export"
           }${extra}`,
         );
-      }),
+      },
     );
     await this.writeReport();
     const failed = jobs.filter((j) => this.report(j).error).length;
