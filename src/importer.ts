@@ -740,15 +740,19 @@ export class Importer {
         (st) => st.size <= maxBytes,
         () => false,
       );
-      if (cached) return { path: out, name: `${basename(rel, extname(rel))}.mp4` };
+      if (cached) return { path: out, name: compressedName(rel) };
       let job = this.compressing.get(out);
       if (!job) {
         this.d.log(`  ${over}: compressing it to fit (ffmpeg; this can take minutes)…`);
         job = compressVideo(path, out, maxBytes);
         this.compressing.set(out, job);
+        // A failure is reported now and tried again on the next run, not cached for the others.
+        void job.then((r) => {
+          if (!r.ok) this.compressing.delete(out);
+        });
       }
       const r = await job;
-      if (r.ok) return { path: out, name: `${basename(rel, extname(rel))}.mp4` };
+      if (r.ok) return { path: out, name: compressedName(rel) };
       reason = `could not compress it: ${r.reason}`;
     }
     const message = `${over}; ${reason}. Not uploaded${uploadedBefore ? " (the version uploaded earlier stays)" : ""}`;
@@ -993,6 +997,14 @@ export async function withUniqueTitle<T>(
     }
   }
   throw new Error("unreachable");
+}
+
+/**
+ * The attachment name of a compressed video: unlike the plain "<name>.mp4" it cannot be the
+ * name of another file of the page, which the upload would turn into a new version of it.
+ */
+function compressedName(rel: string): string {
+  return `${basename(rel, extname(rel))}-compressed.mp4`;
 }
 
 async function fileHash(path: string): Promise<string> {
