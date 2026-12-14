@@ -437,12 +437,17 @@ function syncTracker(page: Page): SyncTracker {
 /**
  * Whether `l` becomes visible within `timeoutMs`. `Locator.isVisible` answers at once (its
  * timeout option is ignored), which read a choice that renders a moment late as missing.
+ * Only a timeout means "not visible"; anything else (a closed page, a locator matching two
+ * elements) is thrown.
  */
 export async function visibleWithin(l: Pick<Locator, "waitFor">, timeoutMs: number): Promise<boolean> {
-  return l.waitFor({ state: "visible", timeout: timeoutMs }).then(
-    () => true,
-    () => false,
-  );
+  try {
+    await l.waitFor({ state: "visible", timeout: timeoutMs });
+    return true;
+  } catch (e) {
+    if (e instanceof Error && e.name === "TimeoutError") return false;
+    throw e;
+  }
 }
 
 async function expectChecked(l: Locator, on: boolean, timeoutMs = 5000) {
