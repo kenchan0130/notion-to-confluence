@@ -365,22 +365,36 @@ export class DatabaseUi {
    * without ever being rendered (seen 2026-12-11: rendering stuck at rows 50-85 while scrollTop
    * went to the end of a 205-row grid). So the last rendered row is scrolled to the top and the
    * rows after it are awaited (up to 3 s): every row is rendered on the way, in turn (205 of 205
-   * in about 9 s). Returns whether new rows came (false at the end).
+   * in about 9 s). Inside a row taller than the view, the view then moves down step by step (1 s
+   * each) until the rows after it render. Returns whether new rows came (false at the end, or
+   * when none came after several tries).
    * With `by`, scrolls by that many pixels instead (e.g. -1e7 to go back to the top).
    */
   async scrollGrid(by?: number): Promise<boolean> {
-    const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`);
+    const rowSelector = `${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`;
+    const rows = this.frame.locator(rowSelector);
     const lastIndex = () => rows.evaluateAll((els, attr) => Math.max(-1, ...els.map((e) => Number(e.getAttribute(attr)))), GRID.rowIndexAttr);
     const box = (d: number) =>
-      this.frame.locator(GRID.grid).first().evaluate((el, d) => {
+      this.frame.locator(GRID.grid).first().evaluate((el, [d, rowSel, indexAttr]) => {
         // The table itself does not scroll; its nearest scrollable ancestor does.
         let p: HTMLElement | null = el as HTMLElement;
         while (p && !(p.scrollHeight > p.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
         const b = (p ?? document.scrollingElement ?? document.body) as HTMLElement;
         const before = b.scrollTop;
         if (d) b.scrollBy({ top: d, behavior: "instant" });
-        return { moved: b.scrollTop !== before, atEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 2, height: b.clientHeight };
-      }, d);
+        let lastRow: Element | undefined;
+        for (const r of el.querySelectorAll(rowSel)) {
+          if (!lastRow || Number(r.getAttribute(indexAttr)) > Number(lastRow.getAttribute(indexAttr))) lastRow = r;
+        }
+        const viewTop = p ? p.getBoundingClientRect().top : 0;
+        return {
+          moved: b.scrollTop !== before,
+          atEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 2,
+          height: b.clientHeight,
+          /** How far the last rendered row reaches below the top of the view. */
+          lastRowLeft: lastRow ? lastRow.getBoundingClientRect().bottom - viewTop : 0,
+        };
+      }, [d, rowSelector, GRID.rowIndexAttr] as const);
     if (by !== undefined) {
       const { moved } = await box(by);
       await this.page.waitForTimeout(300);
@@ -395,17 +409,37 @@ export class DatabaseUi {
       .evaluate((row) => row.scrollIntoView({ block: "start", behavior: "instant" }))
       .catch(() => undefined);
     // Only the real bottom ends the grid; a slow render gets more time.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      for (let waited = 0; waited < 3000; waited += 100) {
+    let wait = 3000;
+    for (let quiet = 0, steps = 0; quiet < 5 && steps < 100; steps++) {
+      for (let waited = 0; waited < wait; waited += 100) {
         await this.page.waitForTimeout(100);
         if ((await lastIndex()) > last) return true;
       }
-      if ((await box(0)).atEnd) return false;
-      // Not at the bottom, yet nothing new: nudge the scroll so the grid renders again.
-      await box(40);
+      const at = await box(0);
+      if (at.atEnd) return false;
+      // Not at the bottom, yet nothing new: scroll on so the grid renders again. Moving down
+      // inside a tall row is progress; only the small nudges count towards giving up.
+      const step = scrollStep(at.lastRowLeft, at.height);
+      const { moved } = await box(step);
+      if (moved && step > NUDGE_PX) wait = 1000;
+      else {
+        quiet++;
+        wait = 3000;
+      }
     }
     return false;
   }
+}
+
+const NUDGE_PX = 40;
+
+/**
+ * How far to scroll when no new rows render. A row taller than the view (a cell with 50 lines)
+ * keeps the rows after it out of reach of small nudges, so the view moves down inside that row,
+ * by half a view at most, and never past its end: rows after it are not skipped.
+ */
+export function scrollStep(lastRowLeft: number, viewHeight: number): number {
+  return Math.max(NUDGE_PX, Math.floor(Math.min(viewHeight / 2, lastRowLeft - NUDGE_PX)));
 }
 
 /** True when keyboard focus is in an editor (in the frame of `cell`). */
