@@ -53,11 +53,11 @@ class FakeSource implements RecordSource {
   }
 }
 
-const setup = (hiddenPermissions: unknown[]) => {
+const setup = (hiddenPermissions: unknown[], parentFirst = true) => {
   // Roots carry the workspace id; a page that cannot be read does not.
   const store = new ExportStore();
-  store.addPage(page(ROOT, [{ id: PARENT, type: "child_page" }]));
-  store.addPage(page(PARENT, [{ id: TOGGLE, type: "toggle", has_children: true, _children: [] }]));
+  const pages = [page(ROOT, [{ id: PARENT, type: "child_page" }]), page(PARENT, [{ id: TOGGLE, type: "toggle", has_children: true, _children: [] }])];
+  for (const p of parentFirst ? pages : pages.reverse()) store.addPage(p);
   const source = new FakeSource([
     block(ROOT, { type: "page", content: [PARENT], permissions: [bot(BOT), bot(OTHER_BOT)] }),
     block(PARENT, { type: "page", content: [TOGGLE, DELETED, NEW_PAGE, HIDDEN_COLUMN, UNREADABLE, UNREADABLE_EMPTY] }),
@@ -92,6 +92,12 @@ describe("connect", () => {
     ]);
     // The space of a page that cannot be read is the roots' workspace.
     expect(plan.targets.find((t) => t.id === UNREADABLE)?.spaceId).toBe(SPACE);
+  });
+
+  it("names the page that holds a hidden one, whatever order the pages were loaded in", async () => {
+    const { store, source } = setup([{ type: "restricted_permission" }], false);
+    const plan = await planConnections({ store, source, rootIds: [ROOT], botId: BOT });
+    expect(new Set(plan.targets.map((t) => t.exportedParent))).toEqual(new Set([PARENT]));
   });
 
   it("marks a page that already has the integration", async () => {

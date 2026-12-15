@@ -128,6 +128,9 @@ export async function planConnections(opts: {
     containerSet.add(id);
     blockIds(p.blocks, pageOfBlock, containerSet, id);
   }
+  // A child page is also a block of its parent, under the same id, so the walk above may have put
+  // it in the parent. What it holds is in the page itself: the next export has to read that one.
+  for (const rawId of store.pages.keys()) pageOfBlock.set(normalizeNotionId(rawId), normalizeNotionId(rawId));
   for (const id of pageOfBlock.keys()) known.add(id);
   const containers = [...containerSet];
   log(`connect: reading ${containers.length} exported pages and blocks in Notion…`);
