@@ -365,11 +365,14 @@ export class DatabaseUi {
    * without ever being rendered (seen 2026-12-11: rendering stuck at rows 50-85 while scrollTop
    * went to the end of a 205-row grid). So the last rendered row is scrolled to the top and the
    * rows after it are awaited (up to 3 s): every row is rendered on the way, in turn (205 of 205
-   * in about 9 s). Returns whether new rows came (false at the end).
+   * in about 9 s). Inside a row taller than the view, the view then moves down step by step (1 s
+   * each) until the rows after it render. Returns whether new rows came (false at the end, or
+   * when none came after several tries).
    * With `by`, scrolls by that many pixels instead (e.g. -1e7 to go back to the top).
    */
   async scrollGrid(by?: number): Promise<boolean> {
-    const rows = this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`);
+    const rowSelector = `${GRID.row}[${GRID.entryIdAttr}][${GRID.rowIndexAttr}]`;
+    const rows = this.frame.locator(rowSelector);
     const lastIndex = () => rows.evaluateAll((els, attr) => Math.max(-1, ...els.map((e) => Number(e.getAttribute(attr)))), GRID.rowIndexAttr);
     const box = (d: number) =>
       this.frame.locator(GRID.grid).first().evaluate((el, [d, rowSel, indexAttr]) => {
@@ -391,7 +394,7 @@ export class DatabaseUi {
           /** How far the last rendered row reaches below the top of the view. */
           lastRowLeft: lastRow ? lastRow.getBoundingClientRect().bottom - viewTop : 0,
         };
-      }, [d, `${GRID.row}[${GRID.rowIndexAttr}]`, GRID.rowIndexAttr] as const);
+      }, [d, rowSelector, GRID.rowIndexAttr] as const);
     if (by !== undefined) {
       const { moved } = await box(by);
       await this.page.waitForTimeout(300);
