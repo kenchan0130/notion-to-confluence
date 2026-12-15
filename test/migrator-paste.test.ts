@@ -32,7 +32,7 @@ describe("pasting into rows so tall that the grid shows one at a time", () => {
     await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
   });
 
-  it("waits until a paste is sent before it moves on", async () => {
+  it("waits until each paste is sent before it moves on, also between blocks of columns", async () => {
     const dir = await mkdtemp(join(tmpdir(), "n2c-paste-"));
     dirs.push(dir);
     const store = new ExportStore();
@@ -46,13 +46,18 @@ describe("pasting into rows so tall that the grid shows one at a time", () => {
     const m = new DatabaseMigrator({
       store, state,
       client: { getAllDatabaseFields: async () => apiFields, getAllDatabaseEntries: async () => entries },
-      users: { resolve: () => ({ name: "Someone" }) },
+      users: { resolve: () => ({ name: "Someone", accountId: "account-1" }) },
       urls: { baseUrl: "https://example.atlassian.net", spaceKeyOf: () => "X", pageUrl: (id: string) => `https://example.atlassian.net/wiki/${id}` },
       backend: {}, concurrency: 1, csvChunkRows: 200, pasteChunkRows: 50, outDir: dir, log: () => undefined,
     } as never);
     const { fields } = m.plan(db);
     apiFields = fields.map((f) => ({ id: f.name, name: f.name, type: "text" }) as unknown as ApiField);
     const cols = pasteFields(fields);
+    expect(cols.length).toBeGreaterThan(1);
+    // The first paste column stands apart from the others, so they are pasted as two blocks.
+    const names = fields.map((f) => f.name);
+    const first = cols[0]!.name;
+    const apart = [first, ...names.filter((n) => !cols.some((c) => c.name === n)), ...cols.slice(1).map((c) => c.name)];
 
     // A paste is saved only once settled; scrolling away before that drops it.
     let at = 0;
@@ -63,21 +68,21 @@ describe("pasting into rows so tall that the grid shows one at a time", () => {
       unsent = undefined;
     };
     const ui = {
-      headerNames: async () => fields.map((f) => f.name),
+      headerNames: async () => apart,
       visibleEntries: async () => [{ entryId: `e${at}`, index: at }],
       scrollGrid: async (by?: number) => {
         unsent = undefined;
         if (by !== undefined) return at !== (at = 0);
         return at < ROWS.length - 1 && ++at > 0;
       },
-      cell: (entryId: string) => entryId,
+      cell: (entryId: string, fieldId: string) => `${entryId} ${fieldId}`,
       pasteAt: async (cell: unknown) => void (unsent = cell as string),
       settle,
     } as unknown as DatabaseUi;
 
     const job = { db, confluenceDbId: "10", rows } as unknown as DbJob;
     await m.pasteColumns(ui, job, fields, cols);
-    await settle(); // as phase A does before it leaves the page
-    expect(new Set(saved)).toEqual(new Set(["e0", "e1", "e2"]));
+    const second = cols[1]!.name;
+    expect(saved).toEqual([first, second].flatMap((f) => ["e0", "e1", "e2"].map((e) => `${e} ${f}`)));
   });
 });

@@ -571,9 +571,9 @@ export class DatabaseMigrator {
       for (const r of run) todo.delete(r.entryId);
       this.d.log(`  database "${job.db.title}": pasted ${total - todo.size}/${total} rows`);
       // Moving on at once can lose the paste: with rows so tall that each paste needed a scroll, only
-      // the last one was saved (seen twice, 2026-12-15). Wait until it is sent. The last paste is
-      // waited for before the page is left.
-      if (todo.size) await ui.settle();
+      // the last one was saved (seen twice, 2026-12-15). Wait until it is sent, also after the
+      // last one: the next block starts by scrolling to the top.
+      await ui.settle();
     }
     if (todo.size) throw new Error(`could not reach ${todo.size} rows in the grid to paste into`);
   }
