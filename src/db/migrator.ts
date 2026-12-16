@@ -370,7 +370,7 @@ export class DatabaseMigrator {
     const say = (m: string) => this.d.log(`  database "${job.db.title}": ${m}`);
     say(`defining ${fields.length} fields`);
     this.touched.add(job.db.id);
-    await ui.resetDefaults(first.name);
+    await ui.resetDefaults(first, new Map(existing.map((x) => [x.id, x.type])));
     for (const [i, f] of rest.entries()) {
       say(`  field ${i + 2}/${fields.length}: ${f.name} (${f.kind})`);
       const relationTargetTitle = f.kind === "entryLink" ? await this.relationTargetTitle(f) : undefined;

@@ -3,6 +3,17 @@ import type { FieldPlan } from "../db/schema.js";
 import { AI_OVERLAY, CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
 import { matchSourceOption, sameTitle, sourceQueries, type SourceMatch } from "./entry-link-source.js";
 
+export interface GridField {
+  id: string;
+  name: string;
+}
+
+/** The field to reuse as `first`: one of its type, by preference already with its name. */
+export function fieldToKeep(fields: GridField[], first: Pick<FieldPlan, "name" | "kind">, typeOf: ReadonlyMap<string, string>): GridField | undefined {
+  const typed = fields.filter((f) => typeOf.get(f.id) === first.kind);
+  return typed.find((f) => f.name === first.name) ?? typed[0] ?? fields.find((f) => !typeOf.has(f.id));
+}
+
 /**
  * Drives the Confluence Databases UI for the parts that have no API:
  * creating fields, CSV import, and paste. No coordinate clicks: everything
@@ -70,16 +81,30 @@ export class DatabaseUi {
     return this.headers().filter({ hasText: new RegExp(`^\\s*${escapeRe(name)}\\s*$`) }).first();
   }
 
-  async deleteField(name: string) {
-    await this.header(name).click({ button: "right" });
+  /** Field id and name of every named column. Names may repeat: two runs at once can do that. */
+  async headerFields(): Promise<GridField[]> {
+    const all = await this.headers().evaluateAll((ths) =>
+      ths.map((th) => ({ id: th.getAttribute("data-field-id") ?? "", name: (th as unknown as { innerText: string }).innerText.trim() })),
+    );
+    return all.filter((f) => f.id && f.name);
+  }
+
+  private headerById(id: string): Locator {
+    return this.frame.locator(`${GRID.columnHeader}[data-field-id="${cssEscape(id)}"]`);
+  }
+
+  /** By id: with a repeated name, waiting for "the" header of that name to go never ends. */
+  async deleteField(id: string) {
+    const header = this.headerById(id);
+    await header.click({ button: "right" });
     await this.frame.getByRole("menuitem", { name: L.deleteField }).click();
     // Field deletion asks for confirmation in a modal (verified 2026-12-07).
     await this.frame.getByRole("button", { name: L.confirmDelete }).click();
-    await this.header(name).waitFor({ state: "detached" });
+    await header.waitFor({ state: "detached" });
   }
 
-  async renameField(oldName: string, newName: string) {
-    await this.header(oldName).click({ button: "right" });
+  async renameField(id: string, newName: string) {
+    await this.headerById(id).click({ button: "right" });
     await this.frame.getByRole("menuitem", { name: L.editField }).click();
     await this.fillFieldName(newName);
     await this.closeFieldEditor();
@@ -202,16 +227,37 @@ export class DatabaseUi {
   }
 
   /**
-   * A new database comes with three default fields (text, tag, user) and 5 empty rows.
-   * We rename the first (text) field to our title column and delete the rest, so CSV columns
-   * line up with fields from index 0. The empty rows stay: CSV import only offers "add to
+   * Leave only one field, named and typed as `first`: the rest of a new database's default
+   * fields, or of what a failed run left (repeated names, a first field that is missing), goes.
+   * `typeOf`: field types by id as the API knows them; a field it does not list yet is taken
+   * to fit, like the text field a new database starts with. CSV columns then line up with the
+   * fields from index 0. The 5 empty rows of a new database stay: CSV import only offers "add to
    * existing fields" while the database has entries (see CSV_IMPORT); they are removed after.
    */
-  async resetDefaults(firstFieldName: string) {
-    const names = await this.headerNames();
-    const [first, ...rest] = names;
-    for (const n of rest) await this.deleteField(n);
-    if (first && first !== firstFieldName) await this.renameField(first, firstFieldName);
+  async resetDefaults(first: FieldPlan, typeOf: ReadonlyMap<string, string> = new Map()) {
+    const fields = await this.headerFields();
+    const fitting = fieldToKeep(fields, first, typeOf);
+    // A database keeps at least one field, so one of the wrong type goes only after `first` exists.
+    const kept = fitting ?? fields[0];
+    if (kept) await this.deleteFieldsExcept(kept.id);
+    if (fitting) {
+      if (fitting.name !== first.name) await this.renameField(fitting.id, first.name);
+      return;
+    }
+    // Confluence refuses a name that is in use.
+    if (kept?.name === first.name) await this.renameField(kept.id, `${first.name} (old)`);
+    await this.addField(first);
+    if (kept) await this.deleteField(kept.id);
+  }
+
+  /** Reads the header again after each pass: fields can still arrive from the server. */
+  private async deleteFieldsExcept(id: string) {
+    for (let pass = 0; pass < 5; pass++) {
+      const others = (await this.headerFields()).filter((f) => f.id !== id);
+      if (!others.length) return;
+      for (const f of others) await this.deleteField(f.id);
+    }
+    throw new Error("fields keep appearing while the database is reset; is another import running on it?");
   }
 
   /**
