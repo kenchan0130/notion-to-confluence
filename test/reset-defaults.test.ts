@@ -59,6 +59,23 @@ describe("DatabaseUi.resetDefaults", () => {
     expect(fields).toEqual([{ id: "new", name: "Name" }]);
   });
 
+  it("does not trust a field the API does not list yet when it lists others", async () => {
+    const { ui, fields } = grid([{ id: "a", name: "Author" }, { id: "b", name: "Date" }]);
+    await ui.resetDefaults(first, new Map([["a", "user"]]));
+    expect(fields).toEqual([{ id: "new", name: "Name" }]);
+  });
+
+  it("removes a field that was never named", async () => {
+    const { ui, fields } = grid([{ id: "a", name: "Name" }, { id: "b", name: "" }]);
+    await ui.resetDefaults(first, new Map([["a", "text"]]));
+    expect(fields).toEqual([{ id: "a", name: "Name" }]);
+  });
+
+  it("stops when the grid shows no fields", async () => {
+    const { ui } = grid([]);
+    await expect(ui.resetDefaults(first)).rejects.toThrow(/no fields/);
+  });
+
   it("also removes fields that show up while it deletes", async () => {
     const { ui, fields } = grid([{ id: "a", name: "Text" }, { id: "b", name: "Tags" }], [{ id: "c", name: "Name" }]);
     await ui.resetDefaults(first);

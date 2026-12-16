@@ -8,10 +8,14 @@ export interface GridField {
   name: string;
 }
 
-/** The field to reuse as `first`: one of its type, by preference already with its name. */
+/**
+ * The field to reuse as `first`: one of its type, by preference already with its name. The API
+ * lists new fields late: when it lists none of them, the leading one is taken to be the text
+ * field a new database starts with; an unlisted field among listed ones can be of any type.
+ */
 export function fieldToKeep(fields: GridField[], first: Pick<FieldPlan, "name" | "kind">, typeOf: ReadonlyMap<string, string>): GridField | undefined {
   const typed = fields.filter((f) => typeOf.get(f.id) === first.kind);
-  return typed.find((f) => f.name === first.name) ?? typed[0] ?? fields.find((f) => !typeOf.has(f.id));
+  return typed.find((f) => f.name === first.name) ?? typed[0] ?? (fields.some((f) => typeOf.has(f.id)) ? undefined : fields[0]);
 }
 
 /**
@@ -81,12 +85,16 @@ export class DatabaseUi {
     return this.headers().filter({ hasText: new RegExp(`^\\s*${escapeRe(name)}\\s*$`) }).first();
   }
 
-  /** Field id and name of every named column. Names may repeat: two runs at once can do that. */
+  /**
+   * Field id and name of every column, once the header shows (a database has at least one).
+   * Names may repeat (two runs at once can do that) or be empty (a run stopped before naming).
+   */
   async headerFields(): Promise<GridField[]> {
+    await this.frame.locator(`${GRID.columnHeader}[data-field-id]`).first().waitFor();
     const all = await this.headers().evaluateAll((ths) =>
       ths.map((th) => ({ id: th.getAttribute("data-field-id") ?? "", name: (th as unknown as { innerText: string }).innerText.trim() })),
     );
-    return all.filter((f) => f.id && f.name);
+    return all.filter((f) => f.id);
   }
 
   private headerById(id: string): Locator {
@@ -229,9 +237,8 @@ export class DatabaseUi {
   /**
    * Leave only one field, named and typed as `first`: the rest of a new database's default
    * fields, or of what a failed run left (repeated names, a first field that is missing), goes.
-   * `typeOf`: field types by id as the API knows them; a field it does not list yet is taken
-   * to fit, like the text field a new database starts with. CSV columns then line up with the
-   * fields from index 0. The 5 empty rows of a new database stay: CSV import only offers "add to
+   * `typeOf`: field types by id as the API knows them (see fieldToKeep). CSV columns then line
+   * up with the fields from index 0. The 5 empty rows of a new database stay: CSV import only offers "add to
    * existing fields" while the database has entries (see CSV_IMPORT); they are removed after.
    */
   async resetDefaults(first: FieldPlan, typeOf: ReadonlyMap<string, string> = new Map()) {
@@ -239,15 +246,18 @@ export class DatabaseUi {
     const fitting = fieldToKeep(fields, first, typeOf);
     // A database keeps at least one field, so one of the wrong type goes only after `first` exists.
     const kept = fitting ?? fields[0];
-    if (kept) await this.deleteFieldsExcept(kept.id);
+    if (!kept) throw new Error("the database grid shows no fields");
+    await this.deleteFieldsExcept(kept.id);
     if (fitting) {
       if (fitting.name !== first.name) await this.renameField(fitting.id, first.name);
-      return;
+      return this.deleteFieldsExcept(fitting.id);
     }
     // Confluence refuses a name that is in use.
-    if (kept?.name === first.name) await this.renameField(kept.id, `${first.name} (old)`);
+    if (kept.name === first.name) await this.renameField(kept.id, `${first.name} (old)`);
     await this.addField(first);
-    if (kept) await this.deleteField(kept.id);
+    const added = (await this.headerFields()).find((f) => f.id !== kept.id && f.name === first.name);
+    if (!added) throw new Error(`the new field "${first.name}" did not show in the grid`);
+    await this.deleteFieldsExcept(added.id);
   }
 
   /** Reads the header again after each pass: fields can still arrive from the server. */
