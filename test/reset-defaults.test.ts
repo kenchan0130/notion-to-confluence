@@ -65,6 +65,18 @@ describe("DatabaseUi.resetDefaults", () => {
     expect(fields).toEqual([{ id: "new", name: "Name" }]);
   });
 
+  it("does not trust the leading field of a run that failed a moment ago", async () => {
+    const { ui, fields } = grid(["Author", "Date", "Tags", "Notes"].map((name, i) => ({ id: `f${i}`, name })));
+    await ui.resetDefaults(first);
+    expect(fields).toEqual([{ id: "new", name: "Name" }]);
+  });
+
+  it("goes on from a reset that stopped before the new field was named", async () => {
+    const { ui, fields } = grid([{ id: "a", name: "Name (old)" }, { id: "b", name: "" }]);
+    await ui.resetDefaults(first, new Map([["a", "user"]]));
+    expect(fields).toEqual([{ id: "new", name: "Name" }]);
+  });
+
   it("removes a field that was never named", async () => {
     const { ui, fields } = grid([{ id: "a", name: "Name" }, { id: "b", name: "" }]);
     await ui.resetDefaults(first, new Map([["a", "text"]]));

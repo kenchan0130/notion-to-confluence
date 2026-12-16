@@ -3,6 +3,9 @@ import type { FieldPlan } from "../db/schema.js";
 import { AI_OVERLAY, CSV_IMPORT, DB_IFRAME, GRID, L, ADD_FIELD_ITEM, FIELD_EDITOR } from "./selectors.js";
 import { matchSourceOption, sameTitle, sourceQueries, type SourceMatch } from "./entry-link-source.js";
 
+/** A new database starts with a text, a tag and a user field. */
+const DEFAULT_FIELDS = 3;
+
 export interface GridField {
   id: string;
   name: string;
@@ -10,12 +13,14 @@ export interface GridField {
 
 /**
  * The field to reuse as `first`: one of its type, by preference already with its name. The API
- * lists new fields late: when it lists none of them, the leading one is taken to be the text
- * field a new database starts with; an unlisted field among listed ones can be of any type.
+ * lists new fields late: when it lists none of them and there are no more than a new database
+ * starts with, the leading one is taken to be its default text field. Any other unlisted field
+ * can be of any type (a run that failed a moment ago made it).
  */
 export function fieldToKeep(fields: GridField[], first: Pick<FieldPlan, "name" | "kind">, typeOf: ReadonlyMap<string, string>): GridField | undefined {
   const typed = fields.filter((f) => typeOf.get(f.id) === first.kind);
-  return typed.find((f) => f.name === first.name) ?? typed[0] ?? (fields.some((f) => typeOf.has(f.id)) ? undefined : fields[0]);
+  const isNew = first.kind === "text" && fields.length <= DEFAULT_FIELDS && !fields.some((f) => typeOf.has(f.id));
+  return typed.find((f) => f.name === first.name) ?? typed[0] ?? (isNew ? fields[0] : undefined);
 }
 
 /**
@@ -90,15 +95,16 @@ export class DatabaseUi {
    * Names may repeat (two runs at once can do that) or be empty (a run stopped before naming).
    */
   async headerFields(): Promise<GridField[]> {
-    await this.frame.locator(`${GRID.columnHeader}[data-field-id]`).first().waitFor();
-    const all = await this.headers().evaluateAll((ths) =>
-      ths.map((th) => ({ id: th.getAttribute("data-field-id") ?? "", name: (th as unknown as { innerText: string }).innerText.trim() })),
+    await this.frame.locator(`${GRID.columnHeader}[${GRID.fieldIdAttr}]`).first().waitFor();
+    const all = await this.headers().evaluateAll(
+      (ths, attr) => ths.map((th) => ({ id: th.getAttribute(attr) ?? "", name: (th as unknown as { innerText: string }).innerText.trim() })),
+      GRID.fieldIdAttr,
     );
     return all.filter((f) => f.id);
   }
 
   private headerById(id: string): Locator {
-    return this.frame.locator(`${GRID.columnHeader}[data-field-id="${cssEscape(id)}"]`);
+    return this.frame.locator(`${GRID.columnHeader}[${GRID.fieldIdAttr}="${cssEscape(id)}"]`);
   }
 
   /** By id: with a repeated name, waiting for "the" header of that name to go never ends. */
@@ -238,8 +244,9 @@ export class DatabaseUi {
    * Leave only one field, named and typed as `first`: the rest of a new database's default
    * fields, or of what a failed run left (repeated names, a first field that is missing), goes.
    * `typeOf`: field types by id as the API knows them (see fieldToKeep). CSV columns then line
-   * up with the fields from index 0. The 5 empty rows of a new database stay: CSV import only offers "add to
-   * existing fields" while the database has entries (see CSV_IMPORT); they are removed after.
+   * up with the fields from index 0. The 5 empty rows of a new database stay: CSV import only
+   * offers "add to existing fields" while the database has entries (see CSV_IMPORT); they are
+   * removed after.
    */
   async resetDefaults(first: FieldPlan, typeOf: ReadonlyMap<string, string> = new Map()) {
     const fields = await this.headerFields();
@@ -372,7 +379,7 @@ export class DatabaseUi {
 
   /** The cell of a field in the row of an entry. */
   cell(entryId: string, fieldId: string): Locator {
-    return this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}="${cssEscape(entryId)}"] ${GRID.cell}[data-field-id="${cssEscape(fieldId)}"]`);
+    return this.frame.locator(`${GRID.row}[${GRID.entryIdAttr}="${cssEscape(entryId)}"] ${GRID.cell}[${GRID.fieldIdAttr}="${cssEscape(fieldId)}"]`);
   }
 
   /**

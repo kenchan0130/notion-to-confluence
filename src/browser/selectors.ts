@@ -83,6 +83,8 @@ export const GRID = {
   row: "tr[data-databases-table-row]",
   cell: 'td[data-testid="database-cell"]',
   columnHeader: '[data-testid="table-layout-header-cell"]',
+  /** Field id on a column header and on every cell, as in the public API. Headers seen 2026-12-16. */
+  fieldIdAttr: "data-field-id",
   /** Entry id of a body row. */
   entryIdAttr: "data-entry-id",
   /** Position of a rendered row in the grid (0-based). */
