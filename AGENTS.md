@@ -58,6 +58,8 @@ live site and are relied on; recheck them when the UI changes (`n2c browser-chec
 - The database grid runs in `iframe[src*="databases/standalone"]`. Edits are sent over the
   collaboration websocket; closing or navigating the page before they are sent loses them, so
   wait with `DatabaseUi.settle` first.
+- Column names can repeat (a failed run, or two imports at once, leaves such fields): find
+  columns by `data-field-id`, the field id of the public API, not by name.
 - Cells are filled by dispatching a synthetic `paste` event (DataTransfer with `text/html`) to a
   selected cell. No system clipboard and no window focus, so databases run in parallel.
   Formats are in `src/db/paste.ts`. An empty cell in the pasted table clears the cell.
