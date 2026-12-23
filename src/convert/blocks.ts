@@ -394,13 +394,16 @@ function codeNode(b: ExportedBlock, ctx: ConvertContext, container: Container): 
 
 /**
  * A callout becomes a panel. A panel cannot hold a table, so where the panel's own container can,
- * the callout is split around each table: the table follows the panel as a real table, and the
- * blocks after it continue in a panel of the same look.
+ * the callout is split around each table (and, at the top of a page, each column layout holding
+ * one): it follows the panel as it is, and the blocks after it continue in a panel of the same look.
  */
 function calloutNodes(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
   const kids = b._children ?? [];
   const tableFits = container === "doc" || !disallowedChildren([{ type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [paragraph()] }] }] }], container).size;
-  if (!tableFits || !kids.some((k) => k.type === "table")) return [calloutNode(b, ctx)];
+  // Tables, and (at the top of a page) column layouts holding tables, go between the panels.
+  const hasTable = (bs: ExportedBlock[] = []): boolean => bs.some((x) => x.type === "table" || hasTable(x._children));
+  const outside = (k: ExportedBlock) => k.type === "table" || (container === "doc" && k.type === "column_list" && hasTable(k._children));
+  if (!tableFits || !kids.some(outside)) return [calloutNode(b, ctx)];
   const panel = calloutNode({ ...b, _children: [] }, ctx);
   const out: AdfNode[] = [panel];
   let current = panel;
@@ -417,7 +420,7 @@ function calloutNodes(b: ExportedBlock, ctx: ConvertContext, container: Containe
     }
   };
   for (const k of kids) {
-    if (k.type !== "table") {
+    if (!outside(k)) {
       run.push(k);
       continue;
     }

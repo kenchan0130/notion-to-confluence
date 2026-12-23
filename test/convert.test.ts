@@ -361,7 +361,26 @@ describe("callouts with tables", () => {
     expect(d.content[0]!.attrs).toEqual(d.content[2]!.attrs);
     expect(JSON.stringify(d.content[2])).toContain("after");
     expect(c.warnings.filter((w) => w.kind === "degraded-nesting")).toEqual([]);
-    expect(validate({ type: "doc", version: 1, content: d.content } as never)).toBeTruthy();
+    const errors: unknown[] = [];
+    validate({ type: "doc", version: 1, content: d.content } as never, (_e: unknown, err: unknown) => {
+      errors.push(err);
+      return undefined;
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it("keeps a column layout holding tables as columns, after the panel", () => {
+    const c = ctx();
+    const cols = block("column_list", {}, [block("column", {}, [table()]), block("column", {}, [table()])]);
+    const d = convertPage([block("callout", { rich_text: [rt("t")] }, [cols, p(rt("after"))])], c);
+    expect(d.content.map((n) => n.type)).toEqual(["panel", "layoutSection", "panel"]);
+    expect(c.warnings.filter((w) => w.kind === "degraded-nesting")).toEqual([]);
+    const errors: unknown[] = [];
+    validate({ type: "doc", version: 1, content: d.content } as never, (_e: unknown, err: unknown) => {
+      errors.push(err);
+      return undefined;
+    });
+    expect(errors).toEqual([]);
   });
 
   it("leaves no empty panel after a trailing table, and keeps the text fallback where tables cannot go", () => {
