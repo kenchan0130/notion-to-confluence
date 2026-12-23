@@ -164,8 +164,11 @@ describe("state + two-pass import idempotency", () => {
       return create(i);
     };
     c.findPageByTitle = async (_s: string, t: string) => (t === orphan.title ? orphan.id : undefined);
-    // It died before labelling too: only the stub text identifies it.
-    c.getLabelNames = async () => [];
+    // It died before labelling too: only the stub text identifies it. Its labels may not even be
+    // readable (the v1 endpoint answered 410).
+    c.getLabelNames = async () => {
+      throw new ApiError("Request failed with status code 410", 410, "Gone", {});
+    };
     c.getPageStorage = async (id: string) => (id === orphan.id ? `<p>(migrating… n2c:${parentId.replaceAll("-", "")})</p>` : "");
     const state = await MigrationState.load(config.statePath);
     await new Importer({
@@ -217,7 +220,7 @@ describe("state + two-pass import idempotency", () => {
     expect(state.get(parentId)?.confluenceId).toBeTruthy();
   });
 
-  it("fails, rather than copies, when a same-titled page cannot be checked for a passing reason", async () => {
+  it.each(["labels", "body"])("fails, rather than copies, when a same-titled page's %s cannot be read for a passing reason", async (which) => {
     const { config, store, parentId } = await setup();
     const fake = fakeClient();
     const other = { id: "902", title: `T-${parentId}`, spaceId: "S", version: { number: 1 } };
@@ -229,10 +232,11 @@ describe("state + two-pass import idempotency", () => {
       return create(i);
     };
     c.findPageByTitle = async (_s: string, t: string) => (t === other.title ? other.id : undefined);
-    c.getLabelNames = async () => [];
-    c.getPageStorage = async () => {
+    const fail = async () => {
       throw new ApiError("Request failed with status code 500", 500, "Internal Server Error", {});
     };
+    c.getLabelNames = which === "labels" ? fail : async () => [];
+    c.getPageStorage = which === "body" ? fail : async () => "";
     const state = await MigrationState.load(config.statePath);
     await new Importer({
       config,
