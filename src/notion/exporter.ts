@@ -572,7 +572,11 @@ export class NotionExporter {
       }
       for (const key of limit === undefined ? [normalizeNotionId(ref.id), normalizeNotionId(id)] : []) {
         for (const extra of this.extraRows.get(key) ?? []) {
-          if (listed.has(extra) || this.extraPlaced.has(extra)) continue;
+          // Listed by the query after all (e.g. the database is new to this export): placed already.
+          if (listed.has(extra) || this.extraPlaced.has(extra)) {
+            this.extraPlaced.add(extra);
+            continue;
+          }
           this.extraPlaced.add(extra);
           listed.add(extra);
           rowIds.push(extra);
