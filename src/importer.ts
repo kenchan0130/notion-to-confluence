@@ -394,11 +394,15 @@ export class Importer {
             : undefined
           : await this.d.client.findPageByTitle(spaceId, title);
       if (!found) return undefined;
+      // Something this migration already maps to another Notion object is never taken over.
+      if (this.d.state.entries().some(([nid, o]) => nid !== obj.id && o.confluenceId === found)) return undefined;
       // A page this account may not read (403/404/410) is not ours: it leaves the body check, and
-      // then a suffixed title. Other errors fail the object, to be retried on the next run.
+      // then a suffixed title. v1 labels also answer 410 for a live database (seen 2026-12-23), so a
+      // database whose labels cannot be read goes on to the check below as one without labels.
+      // Other errors fail the object, to be retried on the next run.
       const unreadable = (e: unknown) => {
         const st = errorStatus(e);
-        if (obj.kind === "page" && (st === 403 || st === 404 || st === 410)) return undefined;
+        if (st === 403 || st === 404 || st === 410) return undefined;
         throw e;
       };
       const labels = (await this.d.client.getLabelNames(found, obj.kind).catch(unreadable)) ?? [];
@@ -408,9 +412,10 @@ export class Importer {
       // creating it has no labels yet, was made by this account under the same parent, and
       // holds nothing but blank entries: take it over instead of leaving it next to a copy.
       if (obj.kind === "database" && !labels.length) {
-        const info = await this.d.client.getDatabase(found);
-        const empty = (await this.d.client.getAllDatabaseEntries<ApiEntry>(found)).every(isBlankEntry);
-        if (info.authorId === (await this.d.client.currentAccountId()) && (info.parentId ?? undefined) === (parentId ?? undefined) && empty) return found;
+        const info = await this.d.client.getDatabase(found).catch(unreadable);
+        const entries = info && (await this.d.client.getAllDatabaseEntries<ApiEntry>(found).catch(unreadable));
+        if (!info || !entries) return undefined;
+        if (info.authorId === (await this.d.client.currentAccountId()) && (info.parentId ?? undefined) === (parentId ?? undefined) && entries.every(isBlankEntry)) return found;
       }
       return undefined;
     };
