@@ -160,12 +160,36 @@ describe("export --update", () => {
     const db = JSON.parse(await readFile(join(outDir, "notion", "databases", `${D}.json`), "utf8"));
     expect(db.dataSources[0].rowIds).toContain(HID);
     expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
-    expect(logs.some((l) => l.includes(`extra row ${id(11)} cannot be read`))).toBe(true);
+    // One that is not found (deleted, or no longer shared) is simply not exported.
+    expect(logs.some((l) => l.includes(id(11)))).toBe(false);
     // The next update keeps it (it is not "not reached").
     await new NotionExporter(fakeNotion(w, []), { outDir, update: true, extraRowIds: [HID] }).run([P]);
     const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
     expect(report.removed).toEqual([]);
     expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
+  });
+
+  it("keeps an extra row that cannot be read for a passing reason, and reports a failure", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const HID = id(12);
+    w.pages.set(HID, { lastEdited: OLD, parent: { type: "data_source_id", data_source_id: DS } });
+    await new NotionExporter(fakeNotion(w, []), { outDir, extraRowIds: [HID] }).run([P]);
+    const flaky = fakeNotion(w, []);
+    const retrieve = flaky.pages.retrieve.bind(flaky.pages);
+    (flaky.pages as { retrieve: unknown }).retrieve = async (a: { page_id: string }) => {
+      if (a.page_id === HID) throw new Error("socket hang up");
+      return retrieve(a as never);
+    };
+    const before = process.exitCode;
+    await new NotionExporter(flaky, { outDir, update: true, extraRowIds: [HID] }).run([P]);
+    process.exitCode = before;
+    const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
+    expect(report.removed).toEqual([]);
+    const db = JSON.parse(await readFile(join(outDir, "notion", "databases", `${D}.json`), "utf8"));
+    expect(db.dataSources[0].rowIds).toContain(HID);
+    const failures = JSON.parse(await readFile(join(outDir, "notion", "export-failures.json"), "utf8"));
+    expect(failures.map((f: { id: string }) => f.id)).toContain(HID);
   });
 
   it("keeps exported rows under the row cap when a new row comes first", async () => {

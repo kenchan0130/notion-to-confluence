@@ -739,7 +739,10 @@ program
       const extraRows: string[] = [];
       // Rows connected here (sharing of their own, in an exported database) may be missing from the
       // data source query as well.
-      for (const r of shared) if (r.reason !== "unreadable" && r.exportedParent && (store.databases.has(r.exportedParent) || store.splits.has(r.exportedParent))) extraRows.push(r.id);
+      // (Pages only: exportedParent is the nearest exported object above, so a page with sharing of
+      // its own under a row that is not exported is recorded too, which is harmless.)
+      for (const r of shared)
+        if (r.reason !== "unreadable" && r.type === "page" && r.exportedParent && (store.databases.has(r.exportedParent) || store.splits.has(r.exportedParent))) extraRows.push(r.id);
       for (const r of shared) {
         if (r.reason === "top-level") newRoots.push(r.id);
         if (r.reason !== "unreadable") continue;

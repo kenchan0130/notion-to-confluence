@@ -100,6 +100,8 @@ export class NotionExporter {
   /** Extra rows by the id of their data source or database (see `extraRowIds`). */
   private readonly extraRows = new Map<string, string[]>();
   private readonly extraPlaced = new Set<string>();
+  /** --update: extra rows that could not be read this time; they stay in their database's rows. */
+  private readonly keptExtra = new Set<string>();
 
   constructor(
     private readonly notion: Client,
@@ -136,6 +138,7 @@ export class NotionExporter {
     await this.locateExtraRows();
     for (const id of rootIds) this.enqueue("unknown", id);
     await this.drain(this.opts.concurrency ?? 6);
+    this.reportUnplacedExtraRows();
     const failuresFile = join(this.paths.root, "export-failures.json");
     await writeFileAtomic(failuresFile, JSON.stringify(this.failures, null, 2));
     if (this.opts.update) await this.finishUpdate();
@@ -214,10 +217,27 @@ export class NotionExporter {
         const key = normalizeNotionId(parent);
         this.extraRows.set(key, [...(this.extraRows.get(key) ?? []), id]);
       } catch (e) {
-        this.log(`extra row ${id} cannot be read (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); skipped`);
+        // Gone, or no longer shared: like any row that is not found, it is not exported.
+        if (e instanceof APIResponseError && e.code === "object_not_found") continue;
+        // Anything else may pass on the next run: a failure, and on --update the row is walked
+        // from its previous file instead of being reported as removed.
+        const error = e instanceof Error ? e.message.split("\n")[0]! : String(e);
+        this.failures.push({ id, kind: "page", error: `extra row: ${error}` });
+        this.log(`failed: extra row ${id}: ${error}`);
+        if (this.opts.update && this.local.has(id)) {
+          this.seen.add(id);
+          await this.walkFromPreviousFile(id).catch(() => undefined);
+          this.keptExtra.add(id);
+        }
       }
     }
     if (ids.length) this.log(`extra rows: ${ids.length} listed (notion/extra-rows.json), ${[...this.extraRows.values()].flat().length} found in a database`);
+  }
+
+  /** Extra rows whose database this export did not reach: said once, at the end. */
+  private reportUnplacedExtraRows() {
+    const left = [...this.extraRows.values()].flat().filter((id) => !this.extraPlaced.has(id));
+    if (left.length) this.log(`extra rows: ${left.length} not exported, their database is not under the roots (${left.join(", ")})`);
   }
 
   private enqueue(kind: "page" | "database" | "unknown", id: string) {
@@ -536,15 +556,28 @@ export class NotionExporter {
       }
       if (skipped) this.log(`data source ${ref.id}: ${skipped} rows not exported (notion.maxRowsPerDatabase)`);
       // Rows the query leaves out: a row's parent names the data source, or (older API) the database.
+      // Under a row cap they are not added (the cap may be what left them out).
       const listed = new Set(rowIds.map(normalizeNotionId));
-      for (const key of [normalizeNotionId(ref.id), normalizeNotionId(id)]) {
+      if (limit === undefined && this.keptExtra.size && (await exists(dest))) {
+        // --update: rows that could not be read this time stay where the previous export had them.
+        const before = JSON.parse(await readFile(dest, "utf8")) as ExportedDatabase;
+        const prev = before.dataSources?.find((d) => normalizeNotionId(d.id) === normalizeNotionId(ref.id));
+        for (const r of prev?.rowIds ?? []) {
+          const nr = normalizeNotionId(r);
+          if (this.keptExtra.has(nr) && !listed.has(nr)) {
+            listed.add(nr);
+            rowIds.push(nr);
+          }
+        }
+      }
+      for (const key of limit === undefined ? [normalizeNotionId(ref.id), normalizeNotionId(id)] : []) {
         for (const extra of this.extraRows.get(key) ?? []) {
           if (listed.has(extra) || this.extraPlaced.has(extra)) continue;
           this.extraPlaced.add(extra);
           listed.add(extra);
           rowIds.push(extra);
           this.enqueue("page", extra);
-          this.log(`data source ${ref.id}: row ${extra} added (the query does not list it; notion/extra-rows.json)`);
+          this.log(`data source ${ref.id}: row ${extra} added from notion/extra-rows.json (the query does not list it)`);
         }
       }
       dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds, ...(owner ? { databaseId: owner } : {}) });
