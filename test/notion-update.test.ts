@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { APIResponseError, type Client } from "@notionhq/client";
 import { describe, expect, it } from "vitest";
 import { NotionExporter } from "../src/notion/exporter.js";
-import { childRefs, isUnchanged, readRefreshIds, removeRefreshIds, writeRefreshIds } from "../src/notion/update.js";
+import { childRefs, isUnchanged, readExtraRowIds, readRefreshIds, removeRefreshIds, writeExtraRowIds, writeRefreshIds } from "../src/notion/update.js";
 import { exportPaths } from "../src/notion/exporter.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -146,6 +146,26 @@ describe("export --update", () => {
     const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
     expect(report.added).toEqual([N]);
     expect(report.changed).toEqual([P]);
+  });
+
+  it("reads rows the data source query leaves out (extraRowIds) and keeps them on later updates", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    await new NotionExporter(fakeNotion(w, []), { outDir }).run([P]);
+    // A row with sharing of its own, connected later: readable, but not in the query results.
+    const HID = id(10);
+    w.pages.set(HID, { lastEdited: OLD, parent: { type: "data_source_id", data_source_id: DS } });
+    const logs: string[] = [];
+    await new NotionExporter(fakeNotion(w, []), { outDir, update: true, extraRowIds: [HID, id(11)], log: (m) => logs.push(m) }).run([P]);
+    const db = JSON.parse(await readFile(join(outDir, "notion", "databases", `${D}.json`), "utf8"));
+    expect(db.dataSources[0].rowIds).toContain(HID);
+    expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
+    expect(logs.some((l) => l.includes(`extra row ${id(11)} cannot be read`))).toBe(true);
+    // The next update keeps it (it is not "not reached").
+    await new NotionExporter(fakeNotion(w, []), { outDir, update: true, extraRowIds: [HID] }).run([P]);
+    const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
+    expect(report.removed).toEqual([]);
+    expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
   });
 
   it("keeps exported rows under the row cap when a new row comes first", async () => {
@@ -369,5 +389,16 @@ describe("update helpers", () => {
       { kind: "page", id: "a" },
       { kind: "database", id: "c" },
     ]);
+  });
+});
+
+describe("extra rows file", () => {
+  it("merges ids and survives being read back", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-extra-"));
+    const paths = exportPaths(outDir);
+    expect(await readExtraRowIds(paths)).toEqual([]);
+    await writeExtraRowIds(paths, [id(2), id(1)]);
+    await writeExtraRowIds(paths, [id(1), id(3)]);
+    expect(await readExtraRowIds(paths)).toEqual([id(1), id(2), id(3)]);
   });
 });

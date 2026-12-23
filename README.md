@@ -310,6 +310,7 @@ npm run n2c -- import
   | `unreadable` | your login cannot read it (where it sits is unknown, so each one is a target) | `--apply --admin` adds the connection in admin mode |
   | `under-target` | inherits from the nearest page above with sharing of its own, which is a `hidden`, `top-level` or `unreadable` target | follows that one (when that one is not a target, a column or a page the CSV does not list, the page is `hidden` itself) |
 
+- A database row with sharing of its own that was connected later can be readable to the integration and still be left out of the database query. `connect` records such rows (and every row whose parent the API names as a database) in `out/notion/extra-rows.json`; every `export` reads them directly and adds them to their database. The file is kept.
 - Pages that inherit from a target get the connection with it; a page with sharing of its own is a target wherever it is. Exported pages the login cannot read (connected with `--admin`) still count as exported. A root the login cannot read is fine: the integration is taken from the other roots. The connection, the records of what was added, the checks and `--revert` are those of `connect`. For a page the login cannot read, where it sits is asked through the public API once the connection is on it: a page at the top of a teamspace is printed as a new root, one under an exported page has that page read again.
 - Run it again after `export --update`: what is left should be the kinds that are left out on purpose.
 

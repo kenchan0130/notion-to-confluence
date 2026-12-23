@@ -8,7 +8,7 @@ import { loadConfig, resolveBaseUrl, resolveSetting, SETTINGS, type Config, type
 import { ttyPrompter } from "./util/prompt.js";
 import { createNotionClient, createNotionNetworkGate } from "./notion/client.js";
 import { NotionExporter, exportPaths } from "./notion/exporter.js";
-import { readRefreshIds, removeRefreshIds, writeRefreshIds } from "./notion/update.js";
+import { readExtraRowIds, readRefreshIds, removeRefreshIds, writeExtraRowIds, writeRefreshIds } from "./notion/update.js";
 import { connectTransaction, hasBot, integrationAccess, planConnections, readable, unreadableExported, userPermissionTransaction } from "./sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
 import { MISSING_KIND_NOTES, type MissingPage, parentViaApi, planFromContentSearch, readContentSearchCsv, removedExportIds } from "./sharing/audit.js";
@@ -176,7 +176,8 @@ program
     const paths = exportPaths(config.outDir);
     const refreshIds = o.update ? [...(await readRefreshIds(paths)), ...(o.refresh ?? []).map(normalizeNotionId)] : [];
     if (refreshIds.length) log(`update: reading ${refreshIds.length} pages again (notion/refresh.json, --refresh)`);
-    const exporter = new NotionExporter(notion, { networkGate, outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, refreshIds, log });
+    const extraRowIds = await readExtraRowIds(paths);
+    const exporter = new NotionExporter(notion, { networkGate, outDir: config.outDir, resume: o.resume, update: o.update, maxRowsPerDatabase: config.notion.maxRowsPerDatabase, blockComments: config.notion.blockComments, concurrency: config.notion.concurrency, refreshIds, extraRowIds, log });
     await exporter.run(config.notion.rootIds);
     // Only the pages read again leave the list; the others wait for the next --update.
     if (refreshIds.length) {
@@ -735,6 +736,10 @@ program
       // Where a page the login could not read, or one at the top of a teamspace, sits: read its
       // parent again, or add it to the roots.
       const newRoots: string[] = [];
+      const extraRows: string[] = [];
+      // Rows connected here (sharing of their own, in an exported database) may be missing from the
+      // data source query as well.
+      for (const r of shared) if (r.reason !== "unreadable" && r.exportedParent && (store.databases.has(r.exportedParent) || store.splits.has(r.exportedParent))) extraRows.push(r.id);
       for (const r of shared) {
         if (r.reason === "top-level") newRoots.push(r.id);
         if (r.reason !== "unreadable") continue;
@@ -746,14 +751,22 @@ program
             if (page) refresh.push(page);
             else log(`  ${r.id} sits under ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
           }
-          // Rows of an exported database are found by the next export, which reads every database.
-          else if (parent?.type === "database" && !store.databases.has(parent.id) && !store.splits.has(parent.id) && !store.dataSourceToDb.has(parent.id))
-            log(`  ${r.id} is a row of database ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
+          // A row: the data source query may leave it out (seen for rows connected later), so the
+          // export reads it directly. One of a database the export lacks is read once that is in.
+          else if (parent?.type === "database") {
+            extraRows.push(r.id);
+            if (!store.databases.has(parent.id) && !store.splits.has(parent.id) && !store.dataSourceToDb.has(parent.id))
+              log(`  ${r.id} is a row of database ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
+          }
         } catch (e) {
           log(`  cannot tell where ${r.id} sits through the API (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); run connect --content-search again after export --update`);
         }
       }
       if (refresh.length) await writeRefreshIds(exportPaths(config.outDir), refresh);
+      if (extraRows.length) {
+        await writeExtraRowIds(exportPaths(config.outDir), extraRows);
+        log(`connect: ${extraRows.length} database rows recorded in notion/extra-rows.json; export reads them directly (the database query may not list them)`);
+      }
       if (newRoots.length) {
         log(`connect: ${newRoots.length} at the top of a teamspace and not in notion.rootIds; add them there before export --update:`);
         for (const id of newRoots) log(`  ${id}`);

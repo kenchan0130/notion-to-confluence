@@ -63,6 +63,11 @@ export interface ExportOptions {
    * not change its parent's edit time, so the parent's stored body does not list it.
    */
   refreshIds?: Iterable<string>;
+  /**
+   * Database rows the data source query does not list although the integration reads them
+   * (notion/extra-rows.json, filled by `connect`): read directly and added to their database.
+   */
+  extraRowIds?: Iterable<string>;
   log?: (msg: string) => void;
   /** The Notion client's network gate: file downloads then wait for the network with it. */
   networkGate?: NetworkGate;
@@ -92,6 +97,9 @@ export class NotionExporter {
   private readonly failures: Array<{ id: string; kind: string; error: string }> = [];
   private readonly removedReasons = new Map<string, string>();
   private readonly report: UpdateReport = { updatedAt: "", added: [], changed: [], unchanged: 0, removed: [] };
+  /** Extra rows by the id of their data source or database (see `extraRowIds`). */
+  private readonly extraRows = new Map<string, string[]>();
+  private readonly extraPlaced = new Set<string>();
 
   constructor(
     private readonly notion: Client,
@@ -125,6 +133,7 @@ export class NotionExporter {
     }
     if (!this.opts.resume && !this.opts.update) await writeFileAtomic(startedFile, JSON.stringify({ startedAt }));
     await this.exportUsers();
+    await this.locateExtraRows();
     for (const id of rootIds) this.enqueue("unknown", id);
     await this.drain(this.opts.concurrency ?? 6);
     const failuresFile = join(this.paths.root, "export-failures.json");
@@ -190,6 +199,25 @@ export class NotionExporter {
       const saved = JSON.parse(await readFile(join(this.paths.databases, `${id}.json`), "utf8")) as ExportedDatabase;
       for (const ds of saved.dataSources ?? []) for (const r of ds.rowIds) this.enqueue("page", r);
     }
+  }
+
+  /** Finds the data source or database of each extra row; one that cannot be read is skipped. */
+  private async locateExtraRows() {
+    const ids = [...new Set([...(this.opts.extraRowIds ?? [])].map(normalizeNotionId))];
+    for (const id of ids) {
+      try {
+        const page = (await this.notion.pages.retrieve({ page_id: id })) as { parent?: Record<string, unknown>; archived?: boolean; in_trash?: boolean };
+        if (page.archived || page.in_trash) continue;
+        const p = page.parent ?? {};
+        const parent = typeof p.data_source_id === "string" ? p.data_source_id : typeof p.database_id === "string" ? p.database_id : undefined;
+        if (!parent) continue;
+        const key = normalizeNotionId(parent);
+        this.extraRows.set(key, [...(this.extraRows.get(key) ?? []), id]);
+      } catch (e) {
+        this.log(`extra row ${id} cannot be read (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); skipped`);
+      }
+    }
+    if (ids.length) this.log(`extra rows: ${ids.length} listed (notion/extra-rows.json), ${[...this.extraRows.values()].flat().length} found in a database`);
   }
 
   private enqueue(kind: "page" | "database" | "unknown", id: string) {
@@ -507,6 +535,18 @@ export class NotionExporter {
         this.enqueue("page", row.id);
       }
       if (skipped) this.log(`data source ${ref.id}: ${skipped} rows not exported (notion.maxRowsPerDatabase)`);
+      // Rows the query leaves out: a row's parent names the data source, or (older API) the database.
+      const listed = new Set(rowIds.map(normalizeNotionId));
+      for (const key of [normalizeNotionId(ref.id), normalizeNotionId(id)]) {
+        for (const extra of this.extraRows.get(key) ?? []) {
+          if (listed.has(extra) || this.extraPlaced.has(extra)) continue;
+          this.extraPlaced.add(extra);
+          listed.add(extra);
+          rowIds.push(extra);
+          this.enqueue("page", extra);
+          this.log(`data source ${ref.id}: row ${extra} added (the query does not list it; notion/extra-rows.json)`);
+        }
+      }
       dataSources.push({ id: ref.id, name: ref.name, properties: ds.properties, rowIds, ...(owner ? { databaseId: owner } : {}) });
     }
     // A view's source found by `resolve-views` (the API does not name it) survives a re-export.
