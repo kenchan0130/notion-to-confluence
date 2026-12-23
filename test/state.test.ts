@@ -224,7 +224,10 @@ describe("state + two-pass import idempotency", () => {
     ["someone else's database with entries", { authorId: "someone", parentId: "elsewhere" }, false, "db-2"],
     ["an own blank database another Notion database is mapped to", { authorId: "acc-self", parentId: "SAME" }, true, "db-2"],
     ["an own blank database left by an interrupted run", { authorId: "acc-self", parentId: "SAME" }, false, "777"],
-  ])("with a same-titled database whose labels answer 410: %s", async (_name, info, mapped, expected) => {
+    ["a database that cannot be read (404)", { authorId: "acc-self", parentId: "SAME", status: 404 }, false, "db-2"],
+    ["a database whose entries cannot be read (403)", { authorId: "acc-self", parentId: "SAME", entriesStatus: 403 }, false, "db-2"],
+    ["a database that fails for a passing reason (500)", { authorId: "acc-self", parentId: "SAME", status: 500 }, false, undefined],
+  ])("with a same-titled database whose labels answer 410: %s", async (_name, info: { authorId: string; parentId: string; status?: number; entriesStatus?: number }, mapped, expected) => {
     const { config, store, parentId } = await setup();
     const dbId = "aaaaaaaa-0000-0000-0000-000000000003";
     store.addDatabase({
@@ -244,12 +247,19 @@ describe("state + two-pass import idempotency", () => {
     c.getLabelNames = async () => {
       throw new ApiError("Request failed with status code 410", 410, "Gone", {});
     };
-    // Another migrated database: made by someone else, with entries.
     const state = await MigrationState.load(config.statePath);
     if (mapped) state.set("aaaaaaaa-0000-0000-0000-0000000000ff", { confluenceId: "777", kind: "database" } as never);
     // "SAME": under the Confluence page the parent was created as in this run.
-    c.getDatabase = async () => ({ ...info, parentId: info.parentId === "SAME" ? state.get(parentId)?.confluenceId : info.parentId });
-    c.getAllDatabaseEntries = async () => (info.authorId === "someone" ? [{ id: "e1", values: { x: "v" } }] : []);
+    const fail = (st: number) => new ApiError(`Request failed with status code ${st}`, st, "x", {});
+    c.getDatabase = async () => {
+      if (info.status) throw fail(info.status);
+      return { authorId: info.authorId, parentId: info.parentId === "SAME" ? state.get(parentId)?.confluenceId : info.parentId };
+    };
+    c.getAllDatabaseEntries = async () => {
+      if (info.entriesStatus) throw fail(info.entriesStatus);
+      // Someone else's (another migrated database) has entries; an own leftover is blank.
+      return info.authorId === "someone" ? [{ id: "e1", values: { x: "v" } }] : [];
+    };
     const titles: string[] = [];
     const databases = {
       ...dbWriter,
@@ -273,6 +283,7 @@ describe("state + two-pass import idempotency", () => {
       log: () => {},
     }).run();
     expect(state.get(dbId)?.confluenceId).toBe(expected);
+    // A passing failure fails the object (retried next run) and makes no copy.
     expect(titles).toEqual(expected === "db-2" ? ["DB", "DB (00000003)"] : ["DB"]);
   });
 
