@@ -239,7 +239,7 @@ export class NotionExporter {
     // Reached by any path (the query, a saved database on --resume, a previous file) counts.
     const left = [...this.extraRows.values()].flat().filter((id) => !this.seen.has(id));
     if (left.length)
-      this.log(`extra rows: ${left.length} not exported: their database is not under the roots, or a row cap left them out (${left.join(", ")})`);
+      this.log(`extra rows: ${left.length} not exported: their database was not read in this run (not under the roots, saved by an earlier run before --resume, or failed), or a row cap left them out (${left.join(", ")})`);
   }
 
   private enqueue(kind: "page" | "database" | "unknown", id: string) {
