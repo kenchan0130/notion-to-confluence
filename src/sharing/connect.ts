@@ -35,14 +35,18 @@ export interface ConnectTarget {
   type: string;
   title: string;
   spaceId?: string;
-  /** The exported page whose body will list the object once it is shared (re-read by export). */
+  /**
+   * The exported page whose body will list the object once it is shared (re-read by export);
+   * empty when it is not known (a page the login cannot read, or one at the top of a teamspace).
+   */
   exportedParent: string;
   /**
    * hidden: its own sharing, in an exported page; restricted-inside: its own sharing, inside a
    * hidden one; not-exported: inherits the connection, only created after the export;
-   * unreadable: the logged-in user cannot read it (type and title unknown; needs `--admin`).
+   * unreadable: the logged-in user cannot read it (type and title unknown; needs `--admin`);
+   * top-level: at the top of a teamspace and not a root (found with `--content-search`).
    */
-  reason: "hidden" | "restricted-inside" | "not-exported" | "unreadable";
+  reason: "hidden" | "restricted-inside" | "not-exported" | "unreadable" | "top-level";
   /** Has the integration in its own sharing already (shared earlier, not exported yet). */
   connected: boolean;
   collectionId?: string;
@@ -112,8 +116,11 @@ export async function planConnections(opts: {
 }): Promise<ConnectPlan> {
   const { store, source } = opts;
   const log = opts.log ?? (() => undefined);
-  const roots = await source.fetch(opts.rootIds.map((id) => ({ table: "block", id: normalizeNotionId(id) })));
-  if (roots.length !== opts.rootIds.length) throw new Error(`only ${roots.length} of ${opts.rootIds.length} roots could be read in Notion`);
+  // A root the login cannot read (connected with --admin) is still walked from the export below;
+  // it only cannot tell the integration.
+  const roots = (await source.fetch(opts.rootIds.map((id) => ({ table: "block" as const, id: normalizeNotionId(id) })))).filter(readable);
+  if (!roots.length) throw new Error("none of the roots can be read with your login in Notion");
+  if (roots.length !== opts.rootIds.length) log(`connect: ${opts.rootIds.length - roots.length} of ${opts.rootIds.length} roots cannot be read with your login (shared with a few people); the integration is taken from the others`);
   const { botId, role } = integrationOf(roots, opts.botId);
   const workspaceId = roots.map((r) => r.value.space_id).find((x): x is string => typeof x === "string");
 

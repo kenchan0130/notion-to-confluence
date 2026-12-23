@@ -11,6 +11,7 @@ import { NotionExporter, exportPaths } from "./notion/exporter.js";
 import { readRefreshIds, removeRefreshIds, writeRefreshIds } from "./notion/update.js";
 import { connectTransaction, hasBot, integrationAccess, planConnections, readable, unreadableExported, userPermissionTransaction } from "./sharing/connect.js";
 import { grantsPath, loadGrants, saveGrants, withGrant, withoutGrant } from "./sharing/grants.js";
+import { MISSING_KIND_NOTES, type MissingPage, parentViaApi, planFromContentSearch, readContentSearchCsv, removedExportIds } from "./sharing/audit.js";
 import { listRoots } from "./notion/roots.js";
 import { resolveLinkedViews, saveResolvedViews } from "./notion/resolve-views.js";
 import { applyLinkCheck, checkLinkTargets, type IntegrationCheck, linkTargetsPath, loadLinkTargets, saveLinkTargets } from "./notion/link-targets.js";
@@ -538,9 +539,13 @@ program
   .option("--self", "instead: give your own account read access to exported pages your login cannot read (admin mode), so that sharing-report can show who they are shared with")
   .option("--revert", "remove the connections n2c added (out/connect-grants.json) instead, or with --self the read access it gave you; changes them with --apply only")
   .option("--bot <id>", "the integration's bot id, when the roots are shared with several")
+  .option("--content-search <csv>", "instead of looking under the roots: compare the export with the admin content search's CSV (Settings → Content search → download, unzipped) and list every page of --teamspace it lacks")
+  .option("--teamspace <names...>", "with --content-search: the Notion teamspaces this config migrates, as named in the CSV")
   .option("--no-store-session", "do not keep the Notion login in the OS keyring (log in every time)")
-  .action(async (o: { apply?: boolean; admin?: boolean; self?: boolean; revert?: boolean; bot?: string; storeSession?: boolean }) => {
+  .action(async (o: { apply?: boolean; admin?: boolean; self?: boolean; revert?: boolean; bot?: string; contentSearch?: string; teamspace?: string[]; storeSession?: boolean }) => {
     const config = await cfg();
+    if (o.contentSearch && !o.teamspace?.length) throw new InvalidArgumentError("--content-search needs --teamspace: the teamspaces this config migrates");
+    if (o.contentSearch && (o.self || o.revert)) throw new InvalidArgumentError("--content-search cannot be combined with --self or --revert");
     // Read only when something is added or removed: a plain listing does not need it.
     let grants = o.apply ? await loadGrants(config.outDir) : { grants: [] };
     // The public API with the integration's own token: the check for pages the login cannot read.
@@ -646,7 +651,30 @@ program
       }
     }
     try {
-      const plan = await planConnections({ store, source: s.source, rootIds: config.notion.rootIds, botId: o.bot, log });
+      let missing: MissingPage[] | undefined;
+      let plan: Awaited<ReturnType<typeof planConnections>>;
+      if (o.contentSearch) {
+        const csvRows = await readContentSearchCsv(o.contentSearch, o.teamspace!);
+        const unknownTeams = o.teamspace!.filter((t) => !csvRows.some((r) => r.teamspace.toLowerCase() === t.trim().toLowerCase()));
+        if (unknownTeams.length) throw new Error(`${o.contentSearch}: no active page of ${unknownTeams.join(", ")} (check the names against the CSV's Teamspace column)`);
+        log(`connect: ${csvRows.length} active pages of ${o.teamspace!.join(", ")} in the content search; reading those the export lacks in Notion…`);
+        ({ plan, missing } = await planFromContentSearch({
+          store,
+          source: s.source,
+          rootIds: config.notion.rootIds,
+          rows: csvRows,
+          removed: await removedExportIds(exportPaths(config.outDir).root),
+          botId: o.bot,
+        }));
+        await mkdir(config.outDir, { recursive: true });
+        await writeFile(join(config.outDir, "content-search-report.json"), JSON.stringify({ csv: o.contentSearch, teamspaces: o.teamspace, pages: csvRows.length, missing }, null, 2));
+        const counts = new Map<string, number>();
+        for (const m of missing) counts.set(m.kind, (counts.get(m.kind) ?? 0) + 1);
+        log(`connect: ${csvRows.length - missing.length} of ${csvRows.length} are in the export; ${missing.length} are not (${join(config.outDir, "content-search-report.json")}):`);
+        for (const [kind, n] of [...counts].sort()) log(`  ${kind}: ${n} — ${MISSING_KIND_NOTES[kind] ?? ""}`);
+      } else {
+        plan = await planConnections({ store, source: s.source, rootIds: config.notion.rootIds, botId: o.bot, log });
+      }
       const rows = plan.targets.map((t) => ({
         ...t,
         status:
@@ -695,11 +723,41 @@ program
       }
       await mkdir(config.outDir, { recursive: true });
       await writeFile(join(config.outDir, "connect-report.json"), JSON.stringify({ botId: plan.botId, targets: rows }, null, 2));
-      for (const r of rows) log(`  ${r.status}: ${r.type} "${r.title}" (${r.id}) under ${r.exportedParent}${r.reason === "restricted-inside" ? ", own sharing inside another hidden page" : ""}`);
+      for (const r of rows) log(`  ${r.status}: ${r.type} "${r.title}" (${r.id})${r.exportedParent ? ` under ${r.exportedParent}` : r.reason === "top-level" ? ", top of a teamspace" : ""}${r.reason === "restricted-inside" ? ", own sharing inside another hidden page" : ""}`);
       // Their parents' stored bodies do not list them: the next export --update reads those again.
       const shared = rows.filter((r) => r.status === "connected" || r.status === "already connected" || r.reason === "not-exported");
-      if (shared.length) await writeRefreshIds(exportPaths(config.outDir), shared.map((r) => r.exportedParent));
-      if (!rows.length) log("connect: the integration sees every page and database under the roots");
+      // Only pages: databases are re-read for their rows on every export --update anyway.
+      const refresh = shared.map((r) => r.exportedParent).filter((x) => store.pages.has(x));
+      // --content-search: pages that inherit the connection but came after the export (or were
+      // moved in) are read once their exported ancestor is read again.
+      // Only pages: databases are re-read for their rows on every export --update anyway.
+      for (const m of missing ?? []) if (m.kind === "inherits" && m.exportedAncestor && store.pages.has(m.exportedAncestor)) refresh.push(m.exportedAncestor);
+      // Where a page the login could not read, or one at the top of a teamspace, sits: read its
+      // parent again, or add it to the roots.
+      const newRoots: string[] = [];
+      for (const r of shared) {
+        if (r.reason === "top-level") newRoots.push(r.id);
+        if (r.reason !== "unreadable") continue;
+        try {
+          const parent = await parentViaApi(await api(), r.id);
+          if (parent?.type === "workspace") newRoots.push(r.id);
+          else if (parent && (parent.type === "page" || parent.type === "block")) {
+            const page = store.pages.has(parent.id) ? parent.id : store.blockToPage.get(parent.id);
+            if (page) refresh.push(page);
+            else log(`  ${r.id} sits under ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
+          }
+          // Rows (a database parent) are found by the next export, which reads every database.
+        } catch (e) {
+          log(`  cannot tell where ${r.id} sits through the API (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); run connect --content-search again after export --update`);
+        }
+      }
+      if (refresh.length) await writeRefreshIds(exportPaths(config.outDir), refresh);
+      if (newRoots.length) {
+        log(`connect: ${newRoots.length} at the top of a teamspace and not in notion.rootIds; add them there before export --update:`);
+        for (const id of newRoots) log(`  ${id}`);
+      }
+      if (!rows.length && missing) log(`connect: nothing to add the integration to${refresh.length ? "; run `export --update` (it reads the pages above the new ones again) and then `import`" : ""}`);
+      else if (!rows.length) log("connect: the integration sees every page and database under the roots");
       else if (!o.apply && rows.some((r) => r.status === "would connect"))
         log(`connect: ${rows.length} found (details in ${join(config.outDir, "connect-report.json")}); run with --apply to add the integration to them`);
       else if (!o.apply) log(`connect: ${rows.length} found, none to change; run \`export --update\` (it reads their parents again) and then \`import\``);
