@@ -252,7 +252,7 @@ npm run n2c -- resolve-views     # linked views whose source the API does not na
 npm run n2c -- check-links       # links to Notion pages in the trash, marked as deleted instead (log in to Notion in the browser; NOTION_TOKEN, if given, checks what the login cannot read)
 npm run n2c -- plan              # details in out/plan-report.json
 npm run n2c -- sharing-report    # Notion sharing vs. the restrictions n2c sets (log in to Notion in the browser)
-npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them, --admin also to those your login cannot read, --self gives you read access to those (for sharing-report), --revert removes what it added
+npm run n2c -- connect           # pages under the roots the connection cannot see; --apply adds it to them, --admin also to those your login cannot read, --self gives you read access to those (for sharing-report), --revert removes what it added, --content-search compares the export with the admin content search CSV
 npm run n2c -- import --dry-run
 npm run n2c -- import            # --force rewrites bodies even if Notion did not change
 npm run n2c -- verify
@@ -278,8 +278,40 @@ npm run n2c -- connect --revert --apply   # remove the connections n2c added
 - A page shared so narrowly that your login cannot read it either is listed as `unreadable` (type and title unknown) with "needs --admin". A Workspace Owner can add the connection to it with `connect --admin --apply`: the request is sent in admin mode, as **Settings → Content search** sends its permission changes (recorded from the app, 2026-12-13), and the result is checked through the public API with `NOTION_TOKEN`, since the login still cannot read the page. You still do not see its content, and nobody gets access but the connection.
 - Every connection `--apply` adds is recorded in `out/connect-grants.json` before its request is sent. `connect --revert` lists them and `connect --revert --apply` removes exactly those (in admin mode where they were added so), checks through the public API that the connection no longer reads each one, and drops the record of those removed. `NOTION_TOKEN` has to be the token of the connection being added or removed. A page that is in the Notion trash and still read by the connection is reported as such and stays recorded. Before adding to a page the login cannot read, it asks the API whether the connection reads it already (added by hand); such a page is reported as already connected and not recorded, so `--revert` leaves it. A grant not seen within a few seconds is reported as failed but stays recorded (it may land later), so that `--revert` still covers it. Connections that were there before n2c are not recorded and not removed. Run it when the migration, and any later `export --update`, is done; deleting the connection itself removes all of its access at once too. TODO(verify): removing the connection (`bot_permission` with `role: "none"`) has not been seen in the app; removing your own access (`--self`, below) has.
 - `sharing-report` cannot tell who a page your login cannot read is shared with ("no permissions found"). `connect --self` lists the topmost exported pages and databases your login cannot read, and `connect --self --apply` gives your own account read access to them in admin mode, the way **Settings → Content search** adds a person; run `sharing-report` again to see their sharing. The access is recorded in `out/connect-grants.json` like the connections; `connect --revert --self --apply` takes it away; `connect --revert --apply` removes only the connections. Your access then shows in `sharing-report` too, until it is taken away. The request is sent without the `invite_id` the app adds; giving and taking away the access were both seen to work in admin mode on one workspace (2026-12-14).
-- Only what lies under the roots is touched. Rows of a database with their own sharing are not found (they are in no page's content). Links and mentions to pages outside the roots stay as they are; share those yourself if they should be migrated.
+- Only what lies under the roots is touched. Rows of a database with their own sharing are not found (they are in no page's content), nor pages at the top of a teamspace that are not roots (the Content access picker lists only what your login reads), nor pages inside a page your login cannot read. Use `--content-search` (below) to check that nothing is missing. Links and mentions to pages outside the roots stay as they are; share those yourself if they should be migrated.
 - It writes Notion permissions: read the list before `--apply`, and set the Confluence `restrictions` for those pages first, since they are usually limited on purpose.
+
+#### Checking that nothing is missing (`connect --content-search`)
+
+`connect` only looks below the pages the export has. The admin content search of an Enterprise workspace lists every page, those nobody shared with you included, and can be downloaded as CSV: **Settings → Content search**, no filter (the Teamspace filter takes one teamspace at a time), the download button, then unzip it. Compare it with the export:
+
+```sh
+npm run n2c -- connect --content-search ~/Downloads/AdminContentSearch-….csv --teamspace "Team A" "Team B"
+npm run n2c -- connect --content-search … --teamspace … --apply --admin
+# add the ids it prints as "at the top of a teamspace" to notion.rootIds, then
+npm run n2c -- export --update
+npm run n2c -- import
+```
+
+- `--teamspace` names the teamspaces this config migrates, as the CSV's `Teamspace` column writes them (private pages are `N/A` there and never compared); a name with no active page stops the run. Only `Active` pages count. A child page listed in an exported body counts as exported only if it has a file of its own.
+- Each page the export lacks is read through the Notion web app with the stored login, with the blocks above it up to the nearest exported page or the top of the teamspace (records only, not page content), and sorted by why it is missing. The counts are logged; the ids and kinds go to `out/content-search-report.json`:
+
+  | Kind | Meaning | What happens |
+  |---|---|---|
+  | `removed` | outside the roots now, and `export --update` took it, or a page above it, out (taken out of the roots, or no longer shared there) | left out; under an exported page such a page is checked like the others below instead (it may have lost its sharing) |
+  | `template` | a database template, or inside one (the API does not return templates) | left out |
+  | `deleted` | it or a page above it is deleted | left out |
+  | `detached` | a block above it is no longer in its parent's content, so no page shows it (often leftovers of Notion's sample pages) | left out; share it by hand if it is wanted |
+  | `in-body` | AI meeting notes in an exported page | migrated in that page's body |
+  | `linked-view` | a view of a database the export has | the page shows that database |
+  | `inherits` | under an exported page and shared like it: new or moved in since the export | `export --update` reads its exported ancestor again (`out/notion/refresh.json`) |
+  | `hidden` | its own sharing leaves the connection out | `--apply` adds the connection |
+  | `top-level` | at the top of a teamspace, not a root | `--apply` adds the connection; add it to `notion.rootIds` |
+  | `unreadable` | your login cannot read it (where it sits is unknown, so each one is a target) | `--apply --admin` adds the connection in admin mode |
+  | `under-target` | inherits from the nearest page above with sharing of its own, which is a `hidden`, `top-level` or `unreadable` target | follows that one (when that one is not a target, a column or a page the CSV does not list, the page is `hidden` itself) |
+
+- Pages that inherit from a target get the connection with it; a page with sharing of its own is a target wherever it is. Exported pages the login cannot read (connected with `--admin`) still count as exported. A root the login cannot read is fine: the integration is taken from the other roots. The connection, the records of what was added, the checks and `--revert` are those of `connect`. For a page the login cannot read, where it sits is asked through the public API once the connection is on it: a page at the top of a teamspace is printed as a new root, one under an exported page has that page read again.
+- Run it again after `export --update`: what is left should be the kinds that are left out on purpose.
 
 ### Keeping up with Notion (`export --update`)
 
