@@ -349,3 +349,27 @@ describe("link cards", () => {
     expect(plain.content[0]!.content).toEqual([{ type: "text", text: "link" }]);
   });
 });
+
+describe("callouts with tables", () => {
+  const table = () => block("table", { table_width: 1, has_column_header: false, has_row_header: false }, [block("table_row", { cells: [[rt("cell")]] })]);
+
+  it("splits the panel around a table so the table stays a table", () => {
+    const c = ctx();
+    const callout = block("callout", { rich_text: [rt("title")], color: "blue_background" }, [p(rt("before")), table(), p(rt("after"))]);
+    const d = convertPage([callout], c);
+    expect(d.content.map((n) => n.type)).toEqual(["panel", "table", "panel"]);
+    expect(d.content[0]!.attrs).toEqual(d.content[2]!.attrs);
+    expect(JSON.stringify(d.content[2])).toContain("after");
+    expect(c.warnings.filter((w) => w.kind === "degraded-nesting")).toEqual([]);
+    expect(validate({ type: "doc", version: 1, content: d.content } as never)).toBeTruthy();
+  });
+
+  it("leaves no empty panel after a trailing table, and keeps the text fallback where tables cannot go", () => {
+    const trailing = convertPage([block("callout", { rich_text: [rt("t")] }, [table()])], ctx());
+    expect(trailing.content.map((n) => n.type)).toEqual(["panel", "table"]);
+    const c = ctx();
+    const inList = convertPage([bullet("a", [block("callout", { rich_text: [rt("t")] }, [table()])])], c);
+    walk({ type: "doc", content: inList.content }, (n) => expect(n.type).not.toBe("table"));
+    expect(c.warnings.some((w) => w.kind === "degraded-nesting")).toBe(true);
+  });
+});
