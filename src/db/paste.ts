@@ -55,10 +55,15 @@ export function pasteCell(v: CellValue, u: PasteUrls, ctx: { entryDatabaseId?: s
     // as the characters "<br>". The grid keeps it as a line break (verified 2026-12-12).
     case "text":
       return textWithBreaks(csvText(v));
-    case "date":
-    // TODO(verify): number, checkbox and hyperlink paste formats; plain text like the CSV assumed.
-    case "number":
+    // The grid takes a pasted checkbox only from a cell marked as a checkbox value, and reads it
+    // as checked when the cell's text is exactly "☑" (its own copy format, "☐" when unchecked).
+    // Plain "true" was ignored: rows repaired by paste stayed unchecked (seen 2026-12-23). Read
+    // from the grid's code (getShouldApplyPastedValue, checkbox parseFromHtml), 2026-12-23.
     case "checkbox":
+      return [valueSpan("checkbox", [{ type: "text", value: v.value ? "☑" : "☐" }])];
+    case "date":
+    // TODO(verify): number and hyperlink paste formats; plain text like the CSV assumed.
+    case "number":
     case "hyperlink": {
       const text = csvText(v);
       return text ? [{ type: "text", value: text }] : [];

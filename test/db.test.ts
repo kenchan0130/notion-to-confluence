@@ -201,7 +201,8 @@ describe("paste html", () => {
     expect(html(pasteCell({ kind: "date", value: "2026-02-13" }, u))).toBe("2026-02-13");
     expect(html(pasteCell({ kind: "date", value: null }, u))).toBe("");
     expect(html(pasteCell({ kind: "number", value: 1.5 }, u))).toBe("1.5");
-    expect(html(pasteCell({ kind: "checkbox", value: true }, u))).toBe("true");
+    expect(html(pasteCell({ kind: "checkbox", value: true }, u))).toBe('<span data-is-empty="false" class="nct-databases-value nct-databases-value-checkbox">☑</span>');
+    expect(html(pasteCell({ kind: "checkbox", value: false }, u))).toBe('<span data-is-empty="false" class="nct-databases-value nct-databases-value-checkbox">☐</span>');
     expect(html(pasteCell({ kind: "hyperlink", value: "https://example.com/a?b=1&c=2" }, u))).toBe("https://example.com/a?b=1&amp;c=2");
     const t = (s: string) => (s ? [{ type: "text" as const, value: s }] : []);
     expect(pasteTable([[t("a"), t("b")], [t("c"), t("")]])).toBe("<table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td><td></td></tr></tbody></table>");
