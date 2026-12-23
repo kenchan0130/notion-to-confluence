@@ -138,3 +138,28 @@ export async function removeRefreshIds(paths: ExportPaths, done: ReadonlySet<str
   else await rm(join(paths.root, "refresh.json"), { force: true });
   return left;
 }
+
+/**
+ * Database rows the data source query does not list although the integration reads them (seen
+ * for rows with sharing of their own that were connected later, 2026-12-23). `connect` records
+ * them in notion/extra-rows.json; every export reads them directly and adds them to their
+ * database. The file is kept: the query keeps leaving them out.
+ */
+export async function readExtraRowIds(paths: ExportPaths): Promise<string[]> {
+  const file = join(paths.root, "extra-rows.json");
+  const raw = await readFile(file, "utf8").catch(() => undefined);
+  if (!raw) return [];
+  let ids: unknown;
+  try {
+    ids = (JSON.parse(raw) as { ids?: unknown }).ids;
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON (${e instanceof Error ? e.message : String(e)}); fix or delete it`);
+  }
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+}
+
+export async function writeExtraRowIds(paths: ExportPaths, ids: Iterable<string>): Promise<void> {
+  await mkdir(paths.root, { recursive: true });
+  const all = [...new Set([...(await readExtraRowIds(paths)), ...ids])].sort();
+  await writeFileAtomic(join(paths.root, "extra-rows.json"), JSON.stringify({ ids: all }, null, 2));
+}
