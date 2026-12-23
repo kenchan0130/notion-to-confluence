@@ -236,8 +236,10 @@ export class NotionExporter {
 
   /** Extra rows whose database this export did not reach: said once, at the end. */
   private reportUnplacedExtraRows() {
-    const left = [...this.extraRows.values()].flat().filter((id) => !this.extraPlaced.has(id));
-    if (left.length) this.log(`extra rows: ${left.length} not exported, their database is not under the roots (${left.join(", ")})`);
+    // Reached by any path (the query, a saved database on --resume, a previous file) counts.
+    const left = [...this.extraRows.values()].flat().filter((id) => !this.seen.has(id));
+    if (left.length)
+      this.log(`extra rows: ${left.length} not exported: their database is not under the roots, or a row cap left them out (${left.join(", ")})`);
   }
 
   private enqueue(kind: "page" | "database" | "unknown", id: string) {
@@ -572,11 +574,7 @@ export class NotionExporter {
       }
       for (const key of limit === undefined ? [normalizeNotionId(ref.id), normalizeNotionId(id)] : []) {
         for (const extra of this.extraRows.get(key) ?? []) {
-          // Listed by the query after all (e.g. the database is new to this export): placed already.
-          if (listed.has(extra) || this.extraPlaced.has(extra)) {
-            this.extraPlaced.add(extra);
-            continue;
-          }
+          if (listed.has(extra) || this.extraPlaced.has(extra)) continue;
           this.extraPlaced.add(extra);
           listed.add(extra);
           rowIds.push(extra);
