@@ -162,11 +162,23 @@ describe("export --update", () => {
     expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
     // One that is not found (deleted, or no longer shared) is simply not exported.
     expect(logs.some((l) => l.includes(id(11)))).toBe(false);
+    expect(logs.some((l) => l.includes("extra rows: 1 not exported"))).toBe(false);
     // The next update keeps it (it is not "not reached").
     await new NotionExporter(fakeNotion(w, []), { outDir, update: true, extraRowIds: [HID] }).run([P]);
     const report = JSON.parse(await readFile(join(outDir, "notion", "update-report.json"), "utf8"));
     expect(report.removed).toEqual([]);
     expect(await readdir(join(outDir, "notion", "pages"))).toContain(`${HID}.json`);
+  });
+
+  it("does not report an extra row the query lists as unplaced", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "n2c-update-"));
+    const w = world();
+    const logs: string[] = [];
+    await new NotionExporter(fakeNotion(w, []), { outDir, extraRowIds: [R1], log: (m) => logs.push(m) }).run([P]);
+    // Under a row cap, and on --resume (the saved database is not queried again).
+    await new NotionExporter(fakeNotion(w, []), { outDir: await mkdtemp(join(tmpdir(), "n2c-update-")), maxRowsPerDatabase: 5, extraRowIds: [R1], log: (m) => logs.push(m) }).run([P]);
+    await new NotionExporter(fakeNotion(w, []), { outDir, resume: true, extraRowIds: [R1], log: (m) => logs.push(m) }).run([P]);
+    expect(logs.some((l) => l.includes("not exported"))).toBe(false);
   });
 
   it("keeps an extra row that cannot be read for a passing reason, and reports a failure", async () => {
