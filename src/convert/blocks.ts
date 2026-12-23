@@ -238,11 +238,43 @@ function transcriptionNodes(b: ExportedBlock, ctx: ConvertContext, container: Co
 
 function convertList(type: string, items: ExportedBlock[], ctx: ConvertContext, container: Container): AdfNode[] {
   if (type === "to_do") return taskLists(items, ctx, container);
-  const listItems = items.map((it): AdfNode => {
+  const listType = type === "bulleted_list_item" ? "bulletList" : "orderedList";
+  // A list item cannot hold a table. Where the list's container can, the list ends before a table
+  // nested directly under an item, the table follows it as a table, the item's later blocks follow
+  // that (their indentation is lost), and the next items start a new list (numbering carried on).
+  const split = tableFits(container) && items.some((it) => it._children?.some((k) => k.type === "table"));
+  const out: AdfNode[] = [];
+  let listItems: AdfNode[] = [];
+  let done = 0;
+  const flush = () => {
+    if (!listItems.length) return;
+    const list: AdfNode = { type: listType, content: listItems };
+    if (listType === "orderedList" && done > 0) list.attrs = { order: done + 1 };
+    out.push(list);
+    done += listItems.length;
+    listItems = [];
+  };
+  for (const it of items) {
+    const kids = it._children ?? [];
+    const cut = split ? kids.findIndex((k) => k.type === "table") : -1;
     const first = paragraph(inline(it, ctx));
-    return { type: "listItem", content: [first, ...children(it, ctx, "listItem")] };
-  });
-  return [{ type: type === "bulleted_list_item" ? "bulletList" : "orderedList", content: listItems }];
+    if (cut < 0) {
+      listItems.push({ type: "listItem", content: [first, ...children({ ...it, _children: kids }, ctx, "listItem")] });
+      continue;
+    }
+    const before = kids.slice(0, cut);
+    listItems.push({ type: "listItem", content: [first, ...(before.length ? convertBlocks(before, ctx, "listItem") : [])] });
+    flush();
+    ctx.warn({ blockId: it.id, kind: "degraded-nesting", message: "list split around a table nested under a list item (its indentation is lost)" });
+    out.push(...convertBlocks(kids.slice(cut), ctx, container));
+  }
+  flush();
+  return out;
+}
+
+/** Whether a table may go directly into `container`. */
+function tableFits(container: Container): boolean {
+  return container === "doc" || !disallowedChildren([{ type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [paragraph()] }] }] }], container).size;
 }
 
 let localIdCounter = 0;
@@ -399,11 +431,10 @@ function codeNode(b: ExportedBlock, ctx: ConvertContext, container: Container): 
  */
 function calloutNodes(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
   const kids = b._children ?? [];
-  const tableFits = container === "doc" || !disallowedChildren([{ type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [paragraph()] }] }] }], container).size;
   // Tables, and (at the top of a page) column layouts holding tables, go between the panels.
   const hasTable = (bs: ExportedBlock[] = []): boolean => bs.some((x) => x.type === "table" || hasTable(x._children));
   const outside = (k: ExportedBlock) => k.type === "table" || (container === "doc" && k.type === "column_list" && hasTable(k._children));
-  if (!tableFits || !kids.some(outside)) return [calloutNode(b, ctx)];
+  if (!tableFits(container) || !kids.some(outside)) return [calloutNode(b, ctx)];
   const panel = calloutNode({ ...b, _children: [] }, ctx);
   const out: AdfNode[] = [panel];
   let current = panel;
