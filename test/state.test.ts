@@ -220,7 +220,11 @@ describe("state + two-pass import idempotency", () => {
     expect(state.get(parentId)?.confluenceId).toBeTruthy();
   });
 
-  it("makes a suffixed database when a same-titled database's labels answer 410", async () => {
+  it.each([
+    ["someone else's database with entries", { authorId: "someone", parentId: "elsewhere" }, false, "db-2"],
+    ["an own blank database another Notion database is mapped to", { authorId: "acc-self", parentId: "SAME" }, true, "db-2"],
+    ["an own blank database left by an interrupted run", { authorId: "acc-self", parentId: "SAME" }, false, "777"],
+  ])("with a same-titled database whose labels answer 410: %s", async (_name, info, mapped, expected) => {
     const { config, store, parentId } = await setup();
     const dbId = "aaaaaaaa-0000-0000-0000-000000000003";
     store.addDatabase({
@@ -241,8 +245,11 @@ describe("state + two-pass import idempotency", () => {
       throw new ApiError("Request failed with status code 410", 410, "Gone", {});
     };
     // Another migrated database: made by someone else, with entries.
-    c.getDatabase = async () => ({ authorId: "someone", parentId: "elsewhere" });
-    c.getAllDatabaseEntries = async () => [{ id: "e1", values: { x: "v" } }];
+    const state = await MigrationState.load(config.statePath);
+    if (mapped) state.set("aaaaaaaa-0000-0000-0000-0000000000ff", { confluenceId: "777", kind: "database" } as never);
+    // "SAME": under the Confluence page the parent was created as in this run.
+    c.getDatabase = async () => ({ ...info, parentId: info.parentId === "SAME" ? state.get(parentId)?.confluenceId : info.parentId });
+    c.getAllDatabaseEntries = async () => (info.authorId === "someone" ? [{ id: "e1", values: { x: "v" } }] : []);
     const titles: string[] = [];
     const databases = {
       ...dbWriter,
@@ -254,7 +261,6 @@ describe("state + two-pass import idempotency", () => {
     } as unknown as DatabaseWriter;
     const spaces = new SpaceRouter(config, store);
     (spaces as unknown as { keyOf: () => string }).keyOf = () => "KEY";
-    const state = await MigrationState.load(config.statePath);
     await new Importer({
       config,
       client: fake.client,
@@ -266,8 +272,8 @@ describe("state + two-pass import idempotency", () => {
       spaces,
       log: () => {},
     }).run();
-    expect(state.get(dbId)?.confluenceId).toBe("db-2");
-    expect(titles).toEqual(["DB", "DB (00000003)"]);
+    expect(state.get(dbId)?.confluenceId).toBe(expected);
+    expect(titles).toEqual(expected === "db-2" ? ["DB", "DB (00000003)"] : ["DB"]);
   });
 
   it.each(["labels", "body"])("fails, rather than copies, when a same-titled page's %s cannot be read for a passing reason", async (which) => {
