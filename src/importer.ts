@@ -394,9 +394,16 @@ export class Importer {
             : undefined
           : await this.d.client.findPageByTitle(spaceId, title);
       if (!found) return undefined;
-      const labels = await this.d.client.getLabelNames(found);
+      // A page this account may not read (403/404/410) is not ours: it leaves the body check, and
+      // then a suffixed title. Other errors fail the object, to be retried on the next run.
+      const unreadable = (e: unknown) => {
+        const st = errorStatus(e);
+        if (obj.kind === "page" && (st === 403 || st === 404 || st === 410)) return undefined;
+        throw e;
+      };
+      const labels = (await this.d.client.getLabelNames(found, obj.kind).catch(unreadable)) ?? [];
       if (labels.includes(notionIdLabel(obj.id))) return found;
-      if (obj.kind === "page" && (await this.d.client.getPageStorage(found)).includes(stubMarker(obj.id))) return found;
+      if (obj.kind === "page" && ((await this.d.client.getPageStorage(found).catch(unreadable)) ?? "").includes(stubMarker(obj.id))) return found;
       // A database cannot carry a marker at creation. One left by a run killed right after
       // creating it has no labels yet, was made by this account under the same parent, and
       // holds nothing but blank entries: take it over instead of leaving it next to a copy.

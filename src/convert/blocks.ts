@@ -82,7 +82,7 @@ function convertBlock(b: ExportedBlock, ctx: ConvertContext, container: Containe
     case "quote":
       return [{ type: "blockquote", content: [paragraph(inline(b, ctx)), ...children(b, ctx, "blockquote")] }];
     case "callout":
-      return [calloutNode(b, ctx)];
+      return calloutNodes(b, ctx, container);
     case "toggle":
       return expandNode(plainText(p.rich_text), b, ctx, container);
     case "divider":
@@ -390,6 +390,46 @@ function codeNode(b: ExportedBlock, ctx: ConvertContext, container: Container): 
   const node: AdfNode = { type: "codeBlock", attrs: { language: mapLanguage(language, "adf") } };
   if (code) node.content = [text(code)];
   return node;
+}
+
+/**
+ * A callout becomes a panel. A panel cannot hold a table, so where the panel's own container can,
+ * the callout is split around each table (and, at the top of a page, each column layout holding
+ * one): it follows the panel as it is, and the blocks after it continue in a panel of the same look.
+ */
+function calloutNodes(b: ExportedBlock, ctx: ConvertContext, container: Container): AdfNode[] {
+  const kids = b._children ?? [];
+  const tableFits = container === "doc" || !disallowedChildren([{ type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [paragraph()] }] }] }], container).size;
+  // Tables, and (at the top of a page) column layouts holding tables, go between the panels.
+  const hasTable = (bs: ExportedBlock[] = []): boolean => bs.some((x) => x.type === "table" || hasTable(x._children));
+  const outside = (k: ExportedBlock) => k.type === "table" || (container === "doc" && k.type === "column_list" && hasTable(k._children));
+  if (!tableFits || !kids.some(outside)) return [calloutNode(b, ctx)];
+  const panel = calloutNode({ ...b, _children: [] }, ctx);
+  const out: AdfNode[] = [panel];
+  let current = panel;
+  let run: ExportedBlock[] = [];
+  const flush = () => {
+    if (!run.length) return;
+    const nodes = convertBlocks(run, ctx, "panel");
+    run = [];
+    if (!nodes.length) return;
+    if (current.content) current.content.push(...nodes);
+    else {
+      current = { ...panel, content: nodes };
+      out.push(current);
+    }
+  };
+  for (const k of kids) {
+    if (!outside(k)) {
+      run.push(k);
+      continue;
+    }
+    flush();
+    out.push(...convertBlocks([k], ctx, container));
+    current = { ...panel, content: undefined };
+  }
+  flush();
+  return out;
 }
 
 function calloutNode(b: ExportedBlock, ctx: ConvertContext): AdfNode {
