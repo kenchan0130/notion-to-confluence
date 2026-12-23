@@ -747,7 +747,7 @@ program
             else log(`  ${r.id} sits under ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
           }
           // Rows of an exported database are found by the next export, which reads every database.
-          else if (parent?.type === "database" && !store.databases.has(parent.id) && !store.dataSourceToDb.has(parent.id))
+          else if (parent?.type === "database" && !store.databases.has(parent.id) && !store.splits.has(parent.id) && !store.dataSourceToDb.has(parent.id))
             log(`  ${r.id} is a row of database ${parent.id}, which the export does not have; run connect --content-search again after export --update`);
         } catch (e) {
           log(`  cannot tell where ${r.id} sits through the API (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); run connect --content-search again after export --update`);
