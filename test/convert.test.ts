@@ -392,3 +392,36 @@ describe("callouts with tables", () => {
     expect(c.warnings.some((w) => w.kind === "degraded-nesting")).toBe(true);
   });
 });
+
+describe("lists with tables", () => {
+  const table = () => block("table", { table_width: 1, has_column_header: false, has_row_header: false }, [block("table_row", { cells: [[rt("cell")]] })]);
+  const adfErrors = (content: AdfNode[]) => {
+    const errors: unknown[] = [];
+    validate({ type: "doc", version: 1, content } as never, (_e: unknown, err: unknown) => {
+      errors.push(err);
+      return undefined;
+    });
+    return errors;
+  };
+
+  it("ends the list before a table under an item and continues the numbering after it", () => {
+    const c = ctx();
+    const items = [
+      block("numbered_list_item", { rich_text: [rt("one")] }, [p(rt("note")), table(), p(rt("after"))]),
+      block("numbered_list_item", { rich_text: [rt("two")] }),
+    ];
+    const d = convertPage(items, c);
+    expect(d.content.map((n) => n.type)).toEqual(["orderedList", "table", "paragraph", "orderedList"]);
+    expect(d.content[3]!.attrs).toEqual({ order: 2 });
+    expect(JSON.stringify(d.content[0])).toContain("note");
+    expect(adfErrors(d.content)).toEqual([]);
+    expect(c.warnings.filter((w) => /converted to text/.test(w.message))).toEqual([]);
+  });
+
+  it("keeps the text fallback where a table cannot go", () => {
+    const c = ctx();
+    const d = convertPage([block("callout", { rich_text: [rt("t")] }, [bullet("a", [table()])])], c);
+    walk({ type: "doc", content: d.content }, (n) => expect(n.type).not.toBe("table"));
+    expect(adfErrors(d.content)).toEqual([]);
+  });
+});
