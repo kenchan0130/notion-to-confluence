@@ -183,6 +183,72 @@ describe("state + two-pass import idempotency", () => {
     expect(fake.calls.filter((x) => x.startsWith("create:")).some((x) => x.includes("("))).toBe(false);
   });
 
+  it("makes a suffixed copy when a same-titled page's labels and body cannot be read", async () => {
+    const { config, store, parentId } = await setup();
+    const fake = fakeClient();
+    const other = { id: "901", title: `T-${parentId}`, spaceId: "S", version: { number: 1 } };
+    fake.pages.set(other.id, other);
+    const c = fake.client as unknown as Record<string, unknown>;
+    const create = c.createPage as (i: { title: string }) => Promise<unknown>;
+    c.createPage = async (i: { title: string }) => {
+      if (i.title === other.title) throw new ApiError("Request failed: 400", 400, "Bad Request", { message: "A page with this title already exists" });
+      return create(i);
+    };
+    c.findPageByTitle = async (_s: string, t: string) => (t === other.title ? other.id : undefined);
+    c.getLabelNames = async () => {
+      throw new ApiError("Request failed with status code 410", 410, "Gone", {});
+    };
+    c.getPageStorage = async () => {
+      throw new ApiError("Request failed with status code 404", 404, "Not Found", {});
+    };
+    const state = await MigrationState.load(config.statePath);
+    await new Importer({
+      config,
+      client: fake.client,
+      store,
+      state,
+      users: UserDirectory.fromSources([]),
+      authors: { ...authors, clientFor: async () => fake.client },
+      databases: dbWriter,
+      spaces: new SpaceRouter(config, store),
+      log: () => {},
+    }).run();
+    expect(state.get(parentId)?.confluenceId).not.toBe("901");
+    expect(state.get(parentId)?.confluenceId).toBeTruthy();
+  });
+
+  it("fails, rather than copies, when a same-titled page cannot be checked for a passing reason", async () => {
+    const { config, store, parentId } = await setup();
+    const fake = fakeClient();
+    const other = { id: "902", title: `T-${parentId}`, spaceId: "S", version: { number: 1 } };
+    fake.pages.set(other.id, other);
+    const c = fake.client as unknown as Record<string, unknown>;
+    const create = c.createPage as (i: { title: string }) => Promise<unknown>;
+    c.createPage = async (i: { title: string }) => {
+      if (i.title === other.title) throw new ApiError("Request failed: 400", 400, "Bad Request", { message: "A page with this title already exists" });
+      return create(i);
+    };
+    c.findPageByTitle = async (_s: string, t: string) => (t === other.title ? other.id : undefined);
+    c.getLabelNames = async () => [];
+    c.getPageStorage = async () => {
+      throw new ApiError("Request failed with status code 500", 500, "Internal Server Error", {});
+    };
+    const state = await MigrationState.load(config.statePath);
+    await new Importer({
+      config,
+      client: fake.client,
+      store,
+      state,
+      users: UserDirectory.fromSources([]),
+      authors: { ...authors, clientFor: async () => fake.client },
+      databases: dbWriter,
+      spaces: new SpaceRouter(config, store),
+      log: () => {},
+    }).run();
+    expect(state.get(parentId)?.confluenceId).toBeUndefined();
+    expect(fake.calls.filter((x) => x.startsWith("create:"))).toEqual([]);
+  });
+
   it("rewrites the body with version+1 when Notion content changed", async () => {
     const { config, store, childId } = await setup();
     const fake = fakeClient();

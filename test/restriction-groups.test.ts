@@ -88,3 +88,21 @@ describe("ConfluenceClient.groupIdByName", () => {
     await expect(client([{ results: [{ name: "example-directors" }] }]).groupIdByName("example-directors")).rejects.toThrow(/without an id/);
   });
 });
+
+describe("ConfluenceClient.getLabelNames", () => {
+  it("reads page labels through v2, following the next cursor", async () => {
+    const urls: string[] = [];
+    const pages = [{ results: [{ name: "a" }], _links: { next: "/wiki/api/v2/pages/123/labels?cursor=x" } }, { results: [{ name: "b" }] }];
+    let i = 0;
+    const c = new ConfluenceClient("https://example.atlassian.net", "me@example.com", "token", {
+      log: () => undefined,
+      fetch: async (input: RequestInfo | URL) => {
+        urls.push(String(input instanceof Request ? input.url : input));
+        return new Response(JSON.stringify(pages[i++]), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+    expect(await c.getLabelNames("123", "page")).toEqual(["a", "b"]);
+    expect(urls[0]).toContain("/wiki/api/v2/pages/123/labels");
+    expect(urls[1]).toContain("/wiki/api/v2/pages/123/labels?cursor=x");
+  });
+});

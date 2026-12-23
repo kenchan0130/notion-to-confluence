@@ -366,8 +366,12 @@ export class ConfluenceClient {
     return r.body?.storage?.value ?? "";
   }
 
-  /** Label names of a page or database. */
-  async getLabelNames(contentId: string): Promise<string[]> {
+  /**
+   * Label names of a page or database. Pages are read through v2: the v1 content label endpoint
+   * answers 410 Gone for pages (seen 2026-12-23).
+   */
+  async getLabelNames(contentId: string, kind: "page" | "database"): Promise<string[]> {
+    if (kind === "page") return (await this.paginate<{ name: string }>(`wiki/api/v2/pages/${asNumber(contentId)}/labels?limit=250`)).map((l) => l.name);
     const r = await this.http.get(`wiki/rest/api/content/${asNumber(contentId)}/label`, { searchParams: { limit: 200 } }).json<{ results?: Array<{ name: string }> }>();
     return (r.results ?? []).map((l) => l.name);
   }
