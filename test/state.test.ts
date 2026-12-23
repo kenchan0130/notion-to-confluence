@@ -220,6 +220,56 @@ describe("state + two-pass import idempotency", () => {
     expect(state.get(parentId)?.confluenceId).toBeTruthy();
   });
 
+  it("makes a suffixed database when a same-titled database's labels answer 410", async () => {
+    const { config, store, parentId } = await setup();
+    const dbId = "aaaaaaaa-0000-0000-0000-000000000003";
+    store.addDatabase({
+      kind: "database",
+      id: dbId,
+      url: `https://notion.so/${dbId}`,
+      title: "DB",
+      parent: { type: "page_id", id: parentId },
+      isInline: false,
+      createdTime: "2026-01-01T00:00:00.000Z",
+      lastEditedTime: "2026-01-01T00:00:00.000Z",
+      dataSources: [{ id: "ds", name: "DB", properties: {}, rowIds: [] }],
+    } as never);
+    const fake = fakeClient();
+    const c = fake.client as unknown as Record<string, unknown>;
+    c.findDatabaseByTitle = async (_k: string, t: string) => (t === "DB" ? "777" : undefined);
+    c.getLabelNames = async () => {
+      throw new ApiError("Request failed with status code 410", 410, "Gone", {});
+    };
+    // Another migrated database: made by someone else, with entries.
+    c.getDatabase = async () => ({ authorId: "someone", parentId: "elsewhere" });
+    c.getAllDatabaseEntries = async () => [{ id: "e1", values: { x: "v" } }];
+    const titles: string[] = [];
+    const databases = {
+      ...dbWriter,
+      create: async (db: { title: string }) => {
+        titles.push(db.title);
+        if (db.title === "DB") throw new ApiError("Request failed: 400", 400, "Bad Request", { message: "A database with this title already exists" });
+        return { id: "db-2" };
+      },
+    } as unknown as DatabaseWriter;
+    const spaces = new SpaceRouter(config, store);
+    (spaces as unknown as { keyOf: () => string }).keyOf = () => "KEY";
+    const state = await MigrationState.load(config.statePath);
+    await new Importer({
+      config,
+      client: fake.client,
+      store,
+      state,
+      users: UserDirectory.fromSources([]),
+      authors: { ...authors, clientFor: async () => fake.client },
+      databases,
+      spaces,
+      log: () => {},
+    }).run();
+    expect(state.get(dbId)?.confluenceId).toBe("db-2");
+    expect(titles).toEqual(["DB", "DB (00000003)"]);
+  });
+
   it.each(["labels", "body"])("fails, rather than copies, when a same-titled page's %s cannot be read for a passing reason", async (which) => {
     const { config, store, parentId } = await setup();
     const fake = fakeClient();

@@ -372,7 +372,7 @@ export class ConfluenceClient {
    */
   async getLabelNames(contentId: string, kind: "page" | "database"): Promise<string[]> {
     if (kind === "page") return (await this.paginate<{ name: string }>(`wiki/api/v2/pages/${asNumber(contentId)}/labels?limit=250`)).map((l) => l.name);
-    // TODO(verify): whether v1 also answers 410 for databases (seen for pages only).
+    // v1 answers 410 for some live databases too (seen 2026-12-23); the caller treats that as no labels.
     const r = await this.http.get(`wiki/rest/api/content/${asNumber(contentId)}/label`, { searchParams: { limit: 200 } }).json<{ results?: Array<{ name: string }> }>();
     return (r.results ?? []).map((l) => l.name);
   }
