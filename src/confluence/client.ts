@@ -355,10 +355,27 @@ export class ConfluenceClient {
    * Moves a page (with its children) under `parentId`, as the last child. v1 API: v2 has no
    * move. The target may be a database: the UI allows pages under one (seen 2026-12-11).
    * TODO(verify): the API accepting a database as the target.
+   *
+   * Moving many pages under the same database at once makes some moves answer 409 Conflict
+   * (90 of about 2,700 on 2026-12-24); the same moves went through when sent again later. So a
+   * 409 is sent again a few times after a growing, jittered pause. Sending a move again is
+   * harmless: the page ends under the same parent.
    */
   async movePage(pageId: string, parentId: string): Promise<void> {
-    await this.call("move page", () => this.http.put(`wiki/rest/api/content/${asNumber(pageId)}/move/append/${asNumber(parentId)}`).json());
+    await pRetry(
+      () => this.call("move page", () => this.http.put(`wiki/rest/api/content/${asNumber(pageId)}/move/append/${asNumber(parentId)}`).json()),
+      {
+        retries: 5,
+        minTimeout: this.moveConflictDelayMs,
+        factor: 2,
+        randomize: true,
+        shouldRetry: ({ error }) => errorStatus(error) === 409,
+      },
+    );
   }
+
+  /** First pause before a move that answered 409 is sent again (see movePage); doubles each time. */
+  moveConflictDelayMs = 2000;
 
   /** Storage-format body of a page (used to recognise our own stubs). */
   async getPageStorage(pageId: string): Promise<string> {
