@@ -354,12 +354,13 @@ export class ConfluenceClient {
   /**
    * Moves a page (with its children) under `parentId`, as the last child. v1 API: v2 has no
    * move. The target may be a database: the UI allows pages under one (seen 2026-12-11).
-   * TODO(verify): the API accepting a database as the target.
+   * The API takes a database as the target too (about 2,700 row pages moved on 2026-12-24).
    *
    * Moving many pages under the same database at once makes some moves answer 409 Conflict
    * (90 of about 2,700 on 2026-12-24); the same moves went through when sent again later. So a
-   * 409 is sent again a few times after a growing, jittered pause. Sending a move again is
-   * harmless: the page ends under the same parent.
+   * 409 is sent again up to 5 times, after jittered pauses of 2-4 s, then 4-8 s and so on
+   * (about 1-2 minutes in all). Sending a move again is harmless: the page ends under the same
+   * parent. A 409 does not slow the request pace down (AdaptiveRate reacts to 429 only).
    */
   async movePage(pageId: string, parentId: string): Promise<void> {
     await pRetry(
@@ -370,6 +371,9 @@ export class ConfluenceClient {
         factor: 2,
         randomize: true,
         shouldRetry: ({ error }) => errorStatus(error) === 409,
+        onFailedAttempt: ({ error, retriesLeft }) => {
+          if (errorStatus(error) === 409 && retriesLeft > 0) this.log(`  move of page ${pageId} answered 409 (conflict); sending it again shortly`);
+        },
       },
     );
   }
