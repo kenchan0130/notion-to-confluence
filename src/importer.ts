@@ -322,8 +322,8 @@ export class Importer {
     try {
       const current = (await this.d.client.getPage(m.confluenceId)).parentId;
       if (current !== target) {
-        // Moving under a database through the API is not verified yet: the first move runs
-        // alone and is checked; if it fails, no other row is moved.
+        // The first move runs alone and is checked; if it fails, no other row is moved (moving
+        // under a database worked on a live site, 2026-12-24, but stays guarded).
         const move = async () => {
           await this.d.client.movePage(m.confluenceId, target);
           const after = (await this.d.client.getPage(m.confluenceId)).parentId;
